@@ -297,6 +297,9 @@
         import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         import { getFirestore, doc, setDoc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
+        // URL Google Apps Script Bawaan Sekolah (Otomatis aktif di semua HP & Komputer Sekolah)
+        const DEFAULT_SCHOOL_GAS_URL = "https://script.google.com/macros/s/AKfycbwB1m7gB0aA0127jQyy4CpSr_vQCy-KqHtpL2wwo1xfGIOH2oMN3FcB54F22RcIvTO8/exec";
+
         // Pastikan parameter URL (?gas= atau ?cloud=) selalu ditangkap & disimpan permanen sebelum engine mulai
         function hydrateCloudConfigFromUrlOrStorage() {
             try {
@@ -316,6 +319,9 @@
                     localStorage.removeItem('sipintar_gas_sync_url');
                     localStorage.setItem('sipintar_custom_firebase_cfg', decodedCfg);
                     window.history.replaceState({}, document.title, window.location.pathname);
+                } else if (!localStorage.getItem('sipintar_gas_sync_url') && !localStorage.getItem('sipintar_custom_firebase_cfg') && DEFAULT_SCHOOL_GAS_URL) {
+                    // Otomatis hubungkan komputer/HP baru ke server sekolah
+                    localStorage.setItem('sipintar_gas_sync_url', DEFAULT_SCHOOL_GAS_URL);
                 }
             } catch (e) {}
         }
@@ -500,7 +506,7 @@
                         await fetch(this.gasUrl, {
                             method: 'POST',
                             mode: 'no-cors',
-                            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                            redirect: 'follow',
                             body: JSON.stringify({
                                 action: 'set',
                                 updatedAt: nowTs,
