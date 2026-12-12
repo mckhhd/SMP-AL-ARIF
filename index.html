@@ -735,6 +735,7 @@
                     category: "Rapat Dinas",
                     content: "Diharapkan seluruh Bapak/Ibu Guru dan Wali Kelas hadir pada rapat koordinasi persiapan PAS hari Senin pukul 13.00 WIB di Ruang Guru SMP AL ARIF BOJONEGORO.",
                     authorRole: "Kepala Sekolah",
+                    authorName: "H. Ahmad Fauzi, S.Pd., M.Pd",
                     date: getTodayStr(0),
                     pinned: true
                 },
@@ -743,12 +744,35 @@
                     title: "Ketertiban Absensi Wajah Masuk & Keluar Kelas",
                     category: "Pengumuman",
                     content: "Mohon Bapak/Ibu Guru memastikan siswa melakukan scan wajah saat masuk kelas pagi serta mencatat absensi keluar kelas sebelum pulang.",
-                    authorRole: "Operator",
+                    authorRole: "Operator Sekolah",
+                    authorName: "Admin / Operator Tata Usaha",
                     date: getTodayStr(-1),
                     pinned: false
                 }
             ]
         };
+
+        let db = loadDatabase();
+        let isAuthenticated = false;
+        let currentRole = 'guru';
+        let currentTab = 'absensi';
+        let attendanceTargetType = 'student'; // 'student' | 'teacher'
+        let attendanceSessionMode = 'in'; // 'in' | 'out'
+        let rekapTargetType = 'student'; // 'student' | 'teacher'
+        let editingAnnouncementId = null;
+        let gradeFilter = {
+            className: '7A',
+            subject: 'Pendidikan Agama Islam',
+            category: 'Ulangan Harian'
+        };
+
+        let activeCameraStream = null;
+        let activeFacingMode = 'user';
+        let lastSavedAttendance = null;
+        let faceModelsLoaded = false;
+        let faceDetectionInterval = null;
+        let autoRecordMode = true;
+        let autoScanLock = false;
 
         function loadDatabase() {
             try {
@@ -760,25 +784,21 @@
                     ...parsed,
                     settings: { ...defaultSeedData.settings, ...(parsed.settings || {}) },
                     appControls: { ...defaultSeedData.appControls, ...(parsed.appControls || {}) },
-                    teacherAttendance: Array.isArray(parsed.teacherAttendance) ? parsed.teacherAttendance : [],
-                    announcements: Array.isArray(parsed.announcements) ? parsed.announcements : JSON.parse(JSON.stringify(defaultSeedData.announcements))
+                    announcements: Array.isArray(parsed.announcements) ? parsed.announcements : defaultSeedData.announcements,
+                    teacherAttendance: Array.isArray(parsed.teacherAttendance) ? parsed.teacherAttendance : []
                 };
             } catch (e) {
                 return JSON.parse(JSON.stringify(defaultSeedData));
             }
         }
 
-        let db = loadDatabase();
-
-        function saveDatabase(skipCloud = false) {
+        function saveDatabase() {
             try {
                 localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
                 localStorage.setItem('sipintar_has_local_edits', '1');
-                if (!skipCloud && window.cloudSyncEngine && window.cloudSyncEngine.enabled) {
-                    window.cloudSyncEngine.pushLocalToCloud(db);
-                }
-            } catch (e) {
-                console.warn("Gagal menyimpan ke localStorage:", e);
+            } catch (e) {}
+            if (window.cloudSyncEngine && window.cloudSyncEngine.enabled && !window.cloudSyncEngine.isApplyingRemote) {
+                window.cloudSyncEngine.pushLocalToCloud(db);
             }
         }
 
@@ -789,128 +809,98 @@
                 ...remoteDb,
                 settings: { ...defaultSeedData.settings, ...(remoteDb.settings || {}) },
                 appControls: { ...defaultSeedData.appControls, ...(remoteDb.appControls || {}) },
-                teacherAttendance: Array.isArray(remoteDb.teacherAttendance) ? remoteDb.teacherAttendance : [],
-                announcements: Array.isArray(remoteDb.announcements) ? remoteDb.announcements : []
+                announcements: Array.isArray(remoteDb.announcements) ? remoteDb.announcements : defaultSeedData.announcements,
+                teacherAttendance: Array.isArray(remoteDb.teacherAttendance) ? remoteDb.teacherAttendance : []
             };
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+            } catch (e) {}
             applySchoolLogoToUI();
+            updateLoginHints();
             if (isAuthenticated) {
+                renderNavigation();
                 renderView();
             }
         };
 
-        // State Autentikasi, Navigasi & UI
-        let isAuthenticated = false;
-        let currentRole = 'guru'; // 'operator' | 'guru' | 'kepsek'
-        let currentTab = 'absensi';
-        let activeCameraStream = null;
-        let capturedPhotoBase64 = null;
-        let lastSavedAttendance = null;
-        let faceDetectionInterval = null;
-        let faceModelsLoaded = false;
-        let autoScanLock = false;
-        let lastDetectedMatch = null;
-        let autoRecordMode = true; // Otomatis terabsen begitu wajah cocok
-        let attendanceTargetType = 'student'; // 'student' | 'teacher'
-        let attendanceSessionMode = 'in'; // 'in' (Masuk Kelas) | 'out' (Keluar Kelas)
-        let rekapTargetType = 'student'; // 'student' | 'teacher'
-        let activeFacingMode = 'user';
-
-        // State Penilaian Guru
-        let gradeFilter = {
-            className: '7A',
-            subject: 'Pendidikan Agama Islam',
-            category: 'Ulangan Harian',
-            teacherName: 'Ust. Drs. H. Moch. Arifin, M.Pd'
-        };
-
         // =========================================================================
-        // 3. HELPER UMUM (TANGGAL, JAM BATAS MASUK, WHATSAPP, TOAST, MODAL)
+        // 3. HELPER FORMAT TANGGAL, WAKTU, WHATSAPP & MODAL KONFIRMASI
         // =========================================================================
         function formatIndoDate(dateStr) {
             if (!dateStr) return '-';
+            const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+            const months = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
             const d = new Date(dateStr + 'T00:00:00');
             if (isNaN(d.getTime())) return dateStr;
-            return d.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+            return `${days[d.getDay()]}, ${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
         }
 
         function getCalculatedLateThreshold() {
-            const entry = db.settings.entryTime || '07:00';
+            const [h, m] = (db.settings.entryTime || '07:00').split(':').map(Number);
             const tol = Number(db.settings.lateToleranceMinutes ?? 15);
-            const [hh, mm] = entry.split(':').map(Number);
-            const totalMins = (hh || 7) * 60 + (mm || 0) + tol;
-            const resH = Math.floor(totalMins / 60) % 24;
-            const resM = totalMins % 60;
-            return `${String(resH).padStart(2, '0')}:${String(resM).padStart(2, '0')}`;
+            const total = (h || 7) * 60 + (m || 0) + tol;
+            const resH = String(Math.floor(total / 60) % 24).padStart(2, '0');
+            const resM = String(total % 60).padStart(2, '0');
+            return `${resH}:${resM}`;
         }
 
-        function formatWaNumber(raw) {
-            let num = String(raw || '').replace(/\D/g, '');
-            if (num.startsWith('0')) num = '62' + num.slice(1);
-            else if (num.startsWith('8')) num = '62' + num;
-            return num;
+        function formatWaNumber(num) {
+            let clean = String(num || '').replace(/[^0-9]/g, '');
+            if (clean.startsWith('0')) clean = '62' + clean.slice(1);
+            return clean;
         }
 
         function generateWaMessage(student, record) {
             const tpl = db.settings.waTemplate || defaultSeedData.settings.waTemplate;
-            const statusText = record.outTime
-                ? `${record.status} (Masuk ${record.time}, Keluar ${record.outTime})`
-                : record.status;
+            const waktuStr = record.outTime ? `${record.time} (Keluar: ${record.outTime})` : record.time;
             return tpl
-                .replace(/\{wali\}/g, student.parentName)
+                .replace(/\{wali\}/g, student.parentName || 'Orang Tua/Wali')
                 .replace(/\{nama\}/g, student.name)
                 .replace(/\{kelas\}/g, student.className)
                 .replace(/\{sekolah\}/g, db.settings.schoolName)
                 .replace(/\{tanggal\}/g, formatIndoDate(record.date))
-                .replace(/\{waktu\}/g, record.outTime || record.time)
-                .replace(/\{status\}/g, statusText);
+                .replace(/\{waktu\}/g, waktuStr)
+                .replace(/\{status\}/g, record.status);
         }
 
-        function getGradePredicate(score, subjectName) {
-            const sub = db.subjects.find(s => s.name === subjectName);
-            const kkm = sub ? Number(sub.kkm) : Number(db.settings.kkm || 75);
-            const passed = score >= kkm;
-            let pred = 'D';
-            if (score >= 90) pred = 'A';
-            else if (score >= 80) pred = 'B';
-            else if (score >= kkm) pred = 'C';
-            return { pred, passed, ket: passed ? 'Tuntas' : 'Perlu Bimbingan' };
-        }
-
-        function generateGradeWaMessage(student, gradeRec) {
-            const info = getGradePredicate(gradeRec.score, gradeRec.subject);
+        function generateGradeWaMessage(student, grade) {
             const tpl = db.settings.gradeWaTemplate || defaultSeedData.settings.gradeWaTemplate;
+            const predikat = grade.score >= 90 ? 'A' : grade.score >= 80 ? 'B' : grade.score >= (db.settings.kkm || 75) ? 'C' : 'D';
+            const ket = grade.score >= (db.settings.kkm || 75) ? 'Tuntas' : 'Perlu Bimbingan';
             return tpl
-                .replace(/\{wali\}/g, student.parentName)
+                .replace(/\{wali\}/g, student.parentName || 'Orang Tua/Wali')
                 .replace(/\{nama\}/g, student.name)
                 .replace(/\{kelas\}/g, student.className)
                 .replace(/\{sekolah\}/g, db.settings.schoolName)
-                .replace(/\{mapel\}/g, gradeRec.subject)
-                .replace(/\{kategori\}/g, gradeRec.category)
-                .replace(/\{nilai\}/g, gradeRec.score)
-                .replace(/\{predikat\}/g, info.pred)
-                .replace(/\{ket\}/g, info.ket)
-                .replace(/\{catatan\}/g, gradeRec.note || 'Tetap semangat belajar');
+                .replace(/\{mapel\}/g, grade.subject)
+                .replace(/\{kategori\}/g, grade.category)
+                .replace(/\{nilai\}/g, grade.score)
+                .replace(/\{predikat\}/g, predikat)
+                .replace(/\{ket\}/g, ket)
+                .replace(/\{catatan\}/g, grade.note || '-');
         }
 
-        function openWhatsAppDirect(phone, text) {
-            const cleanPhone = formatWaNumber(phone);
-            const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`;
-            window.open(url, '_blank');
+        function openWhatsAppDirect(phone, message) {
+            const waNum = formatWaNumber(phone);
+            if (!waNum) {
+                showToast("Nomor WhatsApp wali murid belum diisi.", "warning");
+                return;
+            }
+            window.open(`https://wa.me/${waNum}?text=${encodeURIComponent(message)}`, '_blank');
         }
 
         function showToast(message, type = 'info') {
             const container = document.getElementById('toast-container');
             if (!container) return;
             const colors = {
-                success: 'bg-emerald-600 text-white border-emerald-700',
-                error: 'bg-rose-600 text-white border-rose-700',
-                warning: 'bg-amber-500 text-slate-950 border-amber-600',
-                info: 'bg-slate-800 text-white border-slate-900'
+                success: 'bg-emerald-600 text-white border-emerald-500',
+                error: 'bg-rose-600 text-white border-rose-500',
+                warning: 'bg-amber-500 text-slate-950 border-amber-400',
+                info: 'bg-slate-900 text-white border-slate-700'
             };
             const el = document.createElement('div');
-            el.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg border text-xs font-semibold flex items-center justify-between gap-2 transition-all transform translate-y-0 ${colors[type] || colors.info}`;
-            el.innerHTML = `<span>${message}</span>`;
+            el.className = `pointer-events-auto px-4 py-3 rounded-2xl shadow-xl border text-xs font-bold transition-all transform translate-y-0 ${colors[type] || colors.info}`;
+            el.textContent = message;
             container.appendChild(el);
             setTimeout(() => {
                 el.style.opacity = '0';
@@ -918,14 +908,14 @@
             }, 3400);
         }
 
-        function showConfirmModal(title, message, onConfirm, confirmLabel = 'Ya, Lanjutkan', isDanger = false) {
+        function showConfirmModal(title, message, onConfirm, confirmText = "Ya, Lanjutkan", isDanger = false) {
             const modal = document.getElementById('custom-modal');
             document.getElementById('modal-title').textContent = title;
             document.getElementById('modal-message').textContent = message;
             const actions = document.getElementById('modal-actions');
             actions.innerHTML = `
-                <button type="button" onclick="closeCustomModal()" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200">Batal</button>
-                <button type="button" id="modal-confirm-btn" class="px-4 py-2 rounded-xl text-xs font-bold text-white ${isDanger ? 'bg-rose-600 hover:bg-rose-700' : 'bg-teal-600 hover:bg-teal-700'}">${confirmLabel}</button>
+                <button onclick="closeCustomModal()" class="px-4 py-2 rounded-xl text-sm font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200">Batal</button>
+                <button id="modal-confirm-btn" class="px-4 py-2 rounded-xl text-sm font-semibold text-white ${isDanger ? 'bg-rose-600 hover:bg-rose-700' : 'bg-teal-600 hover:bg-teal-700'}">${confirmText}</button>
             `;
             document.getElementById('modal-confirm-btn').onclick = () => {
                 closeCustomModal();
@@ -945,8 +935,8 @@
 
         function installPWAHint() {
             showConfirmModal(
-                "Pasang Aplikasi di Layar Utama",
-                "Ketuk ikon titik tiga (⋮) di pojok kanan atas browser Chrome/Edge Anda, lalu pilih 'Tambahkan ke layar utama' atau 'Instal aplikasi' agar SiPintar tampil layar penuh.",
+                "Pasang di Layar Utama HP Android",
+                "Ketuk ikon titik tiga (⋮) di pojok kanan atas Chrome Android Anda, lalu pilih 'Tambahkan ke Layar utama' / 'Install app' agar SiPintar terpasang seperti aplikasi resmi.",
                 null,
                 "Mengerti",
                 false
@@ -954,93 +944,90 @@
         }
 
         // =========================================================================
-        // 4. AUTENTIKASI LOGIN & NAVIGASI PERAN
+        // 4. AUTENTIKASI LOGIN, NAVIGASI PERAN & MENU INFORMASI SEKOLAH
         // =========================================================================
         function applySchoolLogoToUI() {
             const logoUrl = db.settings.schoolLogo;
-            const targets = ['login-logo-box', 'sidebar-logo-box', 'mobile-header-logo-box'];
-            targets.forEach(id => {
-                const box = document.getElementById(id);
+            const loginTitle = document.getElementById('login-school-title');
+            const sidebarName = document.getElementById('sidebar-school-name');
+            const headerName = document.getElementById('header-school-name');
+            const sidebarSem = document.getElementById('sidebar-semester-info');
+            const headerSub = document.getElementById('header-subtitle');
+
+            if (loginTitle) loginTitle.textContent = db.settings.schoolName;
+            if (sidebarName) sidebarName.textContent = db.settings.schoolName;
+            if (headerName) headerName.textContent = db.settings.schoolName;
+            if (sidebarSem) sidebarSem.textContent = `TA ${db.settings.academicYear} • Semester ${db.settings.activeSemester}`;
+            if (headerSub) headerSub.textContent = formatIndoDate(getTodayStr(0));
+
+            ['login-logo-box', 'sidebar-logo-box', 'mobile-header-logo-box'].forEach(boxId => {
+                const box = document.getElementById(boxId);
                 if (!box) return;
                 if (logoUrl) {
-                    box.innerHTML = `<img src="${logoUrl}" alt="Logo" class="w-full h-full object-contain bg-white rounded-lg p-0.5">`;
+                    box.innerHTML = `<img src="${logoUrl}" alt="Logo" class="w-full h-full object-contain rounded-lg bg-white p-0.5">`;
                 } else {
-                    box.innerHTML = `<i data-lucide="graduation-cap" class="${id === 'login-logo-box' ? 'w-10 h-10' : 'w-5 h-5'}"></i>`;
+                    box.innerHTML = `<i data-lucide="graduation-cap" class="w-6 h-6"></i>`;
                 }
             });
-            const titleEl = document.getElementById('login-school-title');
-            if (titleEl) titleEl.textContent = db.settings.schoolName;
-            const headerName = document.getElementById('header-school-name');
-            if (headerName) headerName.textContent = db.settings.schoolName;
-            const sidebarName = document.getElementById('sidebar-school-name');
-            if (sidebarName) sidebarName.textContent = db.settings.schoolName;
-            const sidebarSem = document.getElementById('sidebar-semester-info');
-            if (sidebarSem) sidebarSem.textContent = `TA ${db.settings.academicYear} • Semester ${db.settings.activeSemester}`;
         }
 
         function updateLoginHints() {
             applySchoolLogoToUI();
-            const headerSub = document.getElementById('header-subtitle');
-            if (headerSub) headerSub.textContent = formatIndoDate(getTodayStr(0));
         }
 
-        function onLoginRoleChange() {
-            const inp = document.getElementById('login-passcode');
-            if (inp) inp.focus();
-        }
+        function onLoginRoleChange() {}
 
         function toggleLoginPassVisibility() {
             const inp = document.getElementById('login-passcode');
-            if (!inp) return;
-            inp.type = inp.type === 'password' ? 'text' : 'password';
+            if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
         }
 
         function handleLoginSubmit(e) {
             e.preventDefault();
-            const roleRadio = document.querySelector('input[name="login-role"]:checked');
-            const role = roleRadio ? roleRadio.value : 'guru';
+            const role = document.querySelector('input[name="login-role"]:checked')?.value || 'guru';
             const pass = document.getElementById('login-passcode').value.trim();
 
-            const validPass =
-                (role === 'operator' && pass === db.settings.operatorPasscode) ||
-                (role === 'guru' && pass === db.settings.teacherPasscode) ||
-                (role === 'kepsek' && pass === db.settings.kepsekPasscode);
+            const validPass = role === 'operator'
+                ? db.settings.operatorPasscode
+                : role === 'kepsek'
+                    ? db.settings.kepsekPasscode
+                    : db.settings.teacherPasscode;
 
-            if (!validPass) {
+            if (pass !== validPass) {
                 showToast("Kata kunci / PIN salah! Silakan periksa kembali.", "error");
                 return;
             }
 
             isAuthenticated = true;
             currentRole = role;
-            currentTab = role === 'operator' ? 'dashboard_op' : (role === 'kepsek' ? 'dashboard_kepsek' : 'absensi');
+            currentTab = role === 'operator' ? 'dashboard_op' : role === 'kepsek' ? 'dashboard_kepsek' : 'absensi';
 
             document.getElementById('login-screen').classList.add('hidden');
             const shell = document.getElementById('main-app-shell');
             shell.classList.remove('hidden');
             shell.classList.add('flex');
 
-            const roleLabel = role === 'operator' ? 'Operator' : (role === 'kepsek' ? 'Kepala Sekolah' : 'Guru');
-            document.getElementById('desktop-role-badge').textContent = roleLabel;
-            document.getElementById('mobile-role-badge').textContent = roleLabel;
+            const roleName = role === 'operator' ? 'Operator' : role === 'kepsek' ? 'Kepala Sekolah' : 'Guru';
+            document.getElementById('desktop-role-badge').textContent = roleName;
+            document.getElementById('mobile-role-badge').textContent = roleName;
 
+            applySchoolLogoToUI();
             renderNavigation();
             renderView();
-            showToast(`Selamat datang di ${db.settings.schoolName} (${roleLabel})!`, "success");
+            showToast(`Selamat datang, ${roleName}!`, "success");
         }
 
         function logoutUser() {
             stopCameraIfRunning();
             isAuthenticated = false;
             document.getElementById('login-passcode').value = '';
-            const shell = document.getElementById('main-app-shell');
-            shell.classList.add('hidden');
-            shell.classList.remove('flex');
+            document.getElementById('main-app-shell').classList.add('hidden');
+            document.getElementById('main-app-shell').classList.remove('flex');
             document.getElementById('login-screen').classList.remove('hidden');
             lucide.createIcons();
         }
 
-        function getNavItemsForRole(role) {
+        function getMenuItemsForRole(role) {
             if (role === 'operator') {
                 return [
                     { id: 'dashboard_op', label: 'Dashboard', icon: 'layout-dashboard' },
@@ -1049,19 +1036,18 @@
                     { id: 'peraturan_kontrol', label: 'Jam Masuk & Sandi', icon: 'clock' },
                     { id: 'kelola_siswa', label: 'Data Siswa', icon: 'users' },
                     { id: 'kelola_guru', label: 'Data Guru', icon: 'user-check' },
-                    { id: 'kelola_mapel', label: 'Mata Pelajaran', icon: 'book' },
+                    { id: 'kelola_mapel', label: 'Mata Pelajaran', icon: 'book-open' },
                     { id: 'absensi', label: 'Absensi Wajah', icon: 'scan-face' },
                     { id: 'penilaian', label: 'Penilaian Siswa', icon: 'award' },
-                    { id: 'jurnal', label: 'Jurnal & Aturan', icon: 'book-open' },
                     { id: 'rekap', label: 'Rekap Word & Logo', icon: 'file-text' }
                 ];
             }
             if (role === 'kepsek') {
                 return [
-                    { id: 'dashboard_kepsek', label: 'Ringkasan Kepsek', icon: 'pie-chart' },
+                    { id: 'dashboard_kepsek', label: 'Ringkasan Kepsek', icon: 'layout-dashboard' },
                     { id: 'informasi', label: 'Informasi', icon: 'megaphone' },
-                    { id: 'akademik_kepsek', label: 'Supervisi Akademik', icon: 'award' },
-                    { id: 'rekap', label: 'Laporan & Word', icon: 'file-text' }
+                    { id: 'kepsek_akademik', label: 'Supervisi & Jurnal', icon: 'book-open' },
+                    { id: 'rekap', label: 'Rekap Word & Logo', icon: 'file-text' }
                 ];
             }
             return [
@@ -1069,20 +1055,20 @@
                 { id: 'informasi', label: 'Informasi', icon: 'megaphone' },
                 { id: 'penilaian', label: 'Penilaian Siswa', icon: 'award' },
                 { id: 'jurnal', label: 'Jurnal & Aturan', icon: 'book-open' },
-                { id: 'rekap', label: 'Rekap Word', icon: 'file-text' }
+                { id: 'rekap', label: 'Rekap Word & Logo', icon: 'file-text' }
             ];
         }
 
         function renderNavigation() {
-            const items = getNavItemsForRole(currentRole);
+            const items = getMenuItemsForRole(currentRole);
             const desktopNav = document.getElementById('desktop-nav');
             const mobileNav = document.getElementById('mobile-bottom-nav');
 
             if (desktopNav) {
                 desktopNav.innerHTML = items.map(item => {
-                    const active = currentTab === item.id;
+                    const active = item.id === currentTab;
                     return `
-                        <button onclick="switchTab('${item.id}')" class="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition ${active ? 'bg-teal-600 text-white shadow-md' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
+                        <button onclick="switchTab('${item.id}')" class="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-bold transition ${active ? 'bg-teal-600 text-white shadow-lg' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
                             <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0"></i>
                             <span class="truncate">${item.label}</span>
                         </button>
@@ -1091,22 +1077,22 @@
             }
 
             if (mobileNav) {
-                const mobileSlice = items.slice(0, 5);
-                mobileNav.innerHTML = mobileSlice.map(item => {
-                    const active = currentTab === item.id;
+                mobileNav.innerHTML = items.slice(0, 5).map(item => {
+                    const active = item.id === currentTab;
                     return `
-                        <button onclick="switchTab('${item.id}')" class="flex-1 py-1.5 px-1 flex flex-col items-center justify-center gap-1 rounded-xl transition ${active ? 'text-teal-700 font-bold bg-teal-50/80' : 'text-slate-500'}">
-                            <i data-lucide="${item.icon}" class="w-5 h-5"></i>
+                        <button onclick="switchTab('${item.id}')" class="flex-1 flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition ${active ? 'text-teal-700 font-extrabold' : 'text-slate-500 font-semibold'}">
+                            <i data-lucide="${item.icon}" class="w-5 h-5 mb-0.5 ${active ? 'text-teal-600' : ''}"></i>
                             <span class="text-[10px] truncate max-w-[68px]">${item.label}</span>
                         </button>
                     `;
                 }).join('');
             }
-            lucide.createIcons();
         }
 
         function switchTab(tabId) {
-            stopCameraIfRunning();
+            if (currentTab === 'absensi' && tabId !== 'absensi') {
+                stopCameraIfRunning();
+            }
             currentTab = tabId;
             renderNavigation();
             renderView();
@@ -1114,146 +1100,114 @@
         }
 
         function renderView() {
-            const outlet = document.getElementById('view-outlet');
             const bannerBox = document.getElementById('emergency-banner-container');
-            if (!outlet) return;
-
             if (bannerBox) {
                 bannerBox.innerHTML = db.appControls.holidayMode ? `
-                    <div class="bg-amber-50 border-2 border-amber-400 text-amber-950 px-4 py-3 rounded-2xl flex items-center gap-3 shadow-sm">
-                        <i data-lucide="megaphone" class="w-5 h-5 text-amber-600 shrink-0"></i>
+                    <div class="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-950 flex items-center gap-3 shadow-sm">
+                        <i data-lucide="alert-triangle" class="w-5 h-5 text-amber-600 shrink-0"></i>
                         <p class="text-xs sm:text-sm font-bold">${db.appControls.holidayMessage}</p>
                     </div>
                 ` : '';
             }
 
-            if (currentTab === 'dashboard_op') renderOperatorDashboardView(outlet);
-            else if (currentTab === 'informasi') renderInformasiView(outlet);
-            else if (currentTab === 'profil_sekolah') renderOperatorProfilSekolahView(outlet);
-            else if (currentTab === 'peraturan_kontrol') renderOperatorRulesControlView(outlet);
-            else if (currentTab === 'kelola_siswa') renderOperatorSiswaView(outlet);
-            else if (currentTab === 'kelola_guru') renderOperatorGuruView(outlet);
-            else if (currentTab === 'kelola_mapel') renderKelolaMapelView(outlet);
-            else if (currentTab === 'absensi') renderGuruAbsensiView(outlet);
-            else if (currentTab === 'penilaian') renderGuruPenilaianView(outlet);
-            else if (currentTab === 'jurnal') renderGuruJurnalView(outlet);
-            else if (currentTab === 'rekap') renderRekapView(outlet);
-            else if (currentTab === 'dashboard_kepsek') renderKepsekDashboardView(outlet);
-            else if (currentTab === 'akademik_kepsek') renderKepsekAkademikView(outlet);
-            else renderGuruAbsensiView(outlet);
+            const outlet = document.getElementById('view-outlet');
+            if (!outlet) return;
+
+            switch (currentTab) {
+                case 'dashboard_op': renderOperatorDashboardView(outlet); break;
+                case 'informasi': renderInformasiView(outlet); break;
+                case 'profil_sekolah': renderOperatorProfilSekolahView(outlet); break;
+                case 'peraturan_kontrol': renderOperatorRulesControlView(outlet); break;
+                case 'kelola_siswa': renderOperatorSiswaView(outlet); break;
+                case 'kelola_guru': renderOperatorGuruView(outlet); break;
+                case 'kelola_mapel': renderKelolaMapelView(outlet); break;
+                case 'absensi': renderGuruAbsensiView(outlet); break;
+                case 'penilaian': renderGuruPenilaianView(outlet); break;
+                case 'jurnal': renderGuruJurnalView(outlet); break;
+                case 'rekap': renderRekapView(outlet); break;
+                case 'dashboard_kepsek': renderKepsekDashboardView(outlet); break;
+                case 'kepsek_akademik': renderKepsekAkademikView(outlet); break;
+                default: renderInformasiView(outlet);
+            }
 
             lucide.createIcons();
         }
 
-        // =========================================================================
-        // 4B. MODUL PAPAN INFORMASI SEKOLAH (KELOLA OLEH KEPSEK & OPERATOR)
-        // =========================================================================
-        let editingAnnouncementId = null;
-
         function renderInformasiView(container) {
-            const canManage = currentRole === 'kepsek' || currentRole === 'operator';
-            const list = Array.isArray(db.announcements) ? db.announcements.slice() : [];
-            // Urutkan yang disematkan (pinned) di atas, lalu terbaru
+            const canEdit = currentRole === 'kepsek' || currentRole === 'operator';
+            const list = Array.isArray(db.announcements) ? [...db.announcements] : [];
             list.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
-
             const editingItem = editingAnnouncementId ? list.find(i => i.id === editingAnnouncementId) : null;
 
             container.innerHTML = `
                 <div class="space-y-6">
-                    <!-- Header Banner -->
-                    <div class="bg-gradient-to-r from-teal-700 to-emerald-700 rounded-2xl p-6 text-white shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div>
-                            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 text-xs font-semibold mb-2">
-                                <i data-lucide="megaphone" class="w-3.5 h-3.5"></i> Papan Pengumuman & Agenda Resmi
-                            </span>
-                            <h1 class="text-xl sm:text-2xl font-extrabold">Informasi ${db.settings.schoolName}</h1>
-                            <p class="text-xs sm:text-sm text-teal-100 mt-1">
-                                ${canManage
-                                    ? 'Anda login sebagai ' + (currentRole === 'kepsek' ? 'Kepala Sekolah' : 'Operator') + ' — Anda dapat menambah dan mengedit informasi sekolah.'
-                                    : 'Informasi resmi terbaru dari Kepala Sekolah & Operator.'}
-                            </p>
-                        </div>
-                        <div class="bg-white/15 backdrop-blur-sm rounded-xl px-4 py-3 text-center shrink-0 border border-white/20">
-                            <div class="text-2xl font-extrabold">${list.length}</div>
-                            <div class="text-[11px] text-teal-100 uppercase tracking-wider font-medium">Total Info</div>
+                            <span class="px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 text-[11px] font-bold uppercase tracking-wider">Papan Informasi Resmi</span>
+                            <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900 mt-1">Informasi & Pengumuman ${db.settings.schoolName}</h1>
+                            <p class="text-xs text-slate-500 mt-0.5">${canEdit ? 'Anda memiliki hak akses untuk menerbitkan, menyunting, dan menghapus informasi sekolah.' : 'Informasi resmi yang diterbitkan oleh Kepala Sekolah dan Operator Sekolah.'}</p>
                         </div>
                     </div>
 
-                    ${canManage ? `
-                        <!-- Form Tambah / Edit Informasi (Khusus Kepala Sekolah & Operator) -->
-                        <div class="bg-white rounded-2xl border ${editingItem ? 'border-amber-400 ring-2 ring-amber-200' : 'border-slate-200'} p-5 sm:p-6 shadow-sm space-y-4">
-                            <div class="flex items-center justify-between gap-2">
-                                <h2 class="text-base sm:text-lg font-extrabold text-slate-900 flex items-center gap-2">
-                                    <i data-lucide="${editingItem ? 'edit-3' : 'plus-circle'}" class="w-5 h-5 ${editingItem ? 'text-amber-600' : 'text-teal-600'}"></i>
-                                    ${editingItem ? 'Edit Informasi Sekolah' : 'Tambah Informasi / Pengumuman Baru'}
+                    ${canEdit ? `
+                        <div class="bg-white rounded-2xl border-2 ${editingItem ? 'border-amber-400' : 'border-teal-200'} p-5 sm:p-6 shadow-sm space-y-4">
+                            <div class="flex items-center justify-between">
+                                <h2 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                                    <i data-lucide="${editingItem ? 'edit-3' : 'plus-circle'}" class="w-5 h-5 text-teal-600"></i>
+                                    ${editingItem ? 'Edit Informasi Sekolah' : 'Terbitkan Informasi Baru'}
                                 </h2>
-                                ${editingItem ? `
-                                    <button type="button" onclick="cancelEditAnnouncement()" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">
-                                        Batal Edit
-                                    </button>
-                                ` : ''}
+                                ${editingItem ? `<button type="button" onclick="cancelEditAnnouncement()" class="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold">Batal Edit</button>` : ''}
                             </div>
-
-                            <form onsubmit="saveAnnouncementSubmit(event)" class="space-y-3.5">
-                                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                                    <div class="sm:col-span-2">
-                                        <label class="block text-xs font-bold text-slate-700 mb-1">Judul Informasi</label>
-                                        <input type="text" id="info-title" value="${editingItem ? editingItem.title.replace(/"/g, '&quot;') : ''}" placeholder="Contoh: Jadwal Rapat Dewan Guru / Libur Nasional..." required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold focus:ring-2 focus:ring-teal-500">
-                                    </div>
-                                    <div>
-                                        <label class="block text-xs font-bold text-slate-700 mb-1">Kategori</label>
-                                        <select id="info-category" class="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-semibold bg-white focus:ring-2 focus:ring-teal-500">
-                                            ${['Pengumuman', 'Rapat Dinas', 'Agenda Akademik', 'Kesiswaan', 'Penting / Mendesak'].map(cat => `
-                                                <option value="${cat}" ${editingItem && editingItem.category === cat ? 'selected' : ''}>${cat}</option>
-                                            `).join('')}
-                                        </select>
-                                    </div>
+                            <form onsubmit="saveAnnouncementSubmit(event)" class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                                <div class="sm:col-span-2">
+                                    <label class="block text-xs font-bold text-slate-700 mb-1">Judul Informasi / Pengumuman</label>
+                                    <input type="text" id="info-title" value="${editingItem ? editingItem.title : ''}" placeholder="Contoh: Jadwal Penilaian Akhir Semester..." required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold">
                                 </div>
-
                                 <div>
-                                    <label class="block text-xs font-bold text-slate-700 mb-1">Isi Informasi Lengkap</label>
-                                    <textarea id="info-content" rows="3" placeholder="Tuliskan detail pengumuman atau instruksi sekolah..." required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-teal-500">${editingItem ? editingItem.content : ''}</textarea>
+                                    <label class="block text-xs font-bold text-slate-700 mb-1">Kategori</label>
+                                    <select id="info-category" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold bg-white">
+                                        ${['Pengumuman', 'Rapat Dinas', 'Akademik', 'Kesiswaan', 'Penting / Mendesak'].map(cat => `
+                                            <option value="${cat}" ${editingItem && editingItem.category === cat ? 'selected' : ''}>${cat}</option>
+                                        `).join('')}
+                                    </select>
                                 </div>
-
-                                <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-                                    <label class="inline-flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-700">
+                                <div class="sm:col-span-3">
+                                    <label class="block text-xs font-bold text-slate-700 mb-1">Isi Informasi Lengkap</label>
+                                    <textarea id="info-content" rows="3" placeholder="Tuliskan detail pengumuman atau edaran untuk guru dan staf..." required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm">${editingItem ? editingItem.content : ''}</textarea>
+                                </div>
+                                <div class="sm:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-1">
+                                    <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
                                         <input type="checkbox" id="info-pinned" ${editingItem && editingItem.pinned ? 'checked' : ''} class="w-4 h-4 accent-teal-600 rounded">
-                                        Sematkan di bagian paling atas (Info Utama)
+                                        Sematkan di urutan paling atas
                                     </label>
-                                    <button type="submit" class="px-5 py-2.5 ${editingItem ? 'bg-amber-600 hover:bg-amber-700' : 'bg-teal-600 hover:bg-teal-700'} text-white font-bold text-xs sm:text-sm rounded-xl shadow transition flex items-center gap-1.5">
-                                        <i data-lucide="save" class="w-4 h-4"></i> ${editingItem ? 'Simpan Perubahan' : 'Terbitkan Informasi'}
+                                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-bold shadow flex items-center gap-2">
+                                        <i data-lucide="send" class="w-4 h-4"></i> ${editingItem ? 'Simpan Perubahan' : 'Terbitkan Informasi'}
                                     </button>
                                 </div>
                             </form>
                         </div>
                     ` : ''}
 
-                    <!-- Daftar Papan Informasi -->
-                    <div class="space-y-3.5">
+                    <div class="space-y-4">
                         ${list.length === 0 ? `
-                            <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center text-slate-400 text-sm">
+                            <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-400 text-sm">
                                 Belum ada informasi atau pengumuman yang diterbitkan.
                             </div>
                         ` : list.map(item => `
-                            <div class="bg-white rounded-2xl border ${item.pinned ? 'border-teal-400 bg-teal-50/20' : 'border-slate-200'} p-5 shadow-sm space-y-2.5 transition">
+                            <div class="bg-white rounded-2xl border ${item.pinned ? 'border-teal-300 ring-2 ring-teal-500/10' : 'border-slate-200'} p-5 sm:p-6 shadow-sm space-y-3">
                                 <div class="flex flex-wrap items-start justify-between gap-2">
                                     <div class="flex flex-wrap items-center gap-2">
-                                        ${item.pinned ? `
-                                            <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-teal-600 text-white text-[11px] font-bold">
-                                                <i data-lucide="pin" class="w-3 h-3"></i> Disematkan
-                                            </span>
-                                        ` : ''}
-                                        <span class="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold">${item.category}</span>
-                                        <span class="text-xs text-slate-400">• ${formatIndoDate(item.date)}</span>
+                                        ${item.pinned ? `<span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-extrabold inline-flex items-center gap-1"><i data-lucide="pin" class="w-3 h-3"></i> Disematkan</span>` : ''}
+                                        <span class="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 text-[11px] font-bold">${item.category || 'Pengumuman'}</span>
+                                        <span class="text-xs text-slate-400 font-medium">${formatIndoDate(item.date)}</span>
                                     </div>
-
-                                    ${canManage ? `
-                                        <div class="flex items-center gap-1.5 shrink-0">
-                                            <button type="button" onclick="startEditAnnouncement('${item.id}')" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-200 text-xs font-bold transition flex items-center gap-1">
+                                    ${canEdit ? `
+                                        <div class="flex items-center gap-1.5">
+                                            <button type="button" onclick="startEditAnnouncement('${item.id}')" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-teal-600 text-slate-700 hover:text-white text-xs font-bold transition flex items-center gap-1">
                                                 <i data-lucide="edit-2" class="w-3.5 h-3.5"></i> Edit
                                             </button>
-                                            <button type="button" onclick="deleteAnnouncement('${item.id}')" class="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 transition" title="Hapus Informasi">
-                                                <i data-lucide="trash-2" class="w-4 h-4"></i>
+                                            <button type="button" onclick="deleteAnnouncement('${item.id}')" class="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white text-xs font-bold transition flex items-center gap-1">
+                                                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Hapus
                                             </button>
                                         </div>
                                     ` : ''}
@@ -1262,9 +1216,12 @@
                                 <h3 class="text-base sm:text-lg font-extrabold text-slate-900">${item.title}</h3>
                                 <p class="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-line">${item.content}</p>
 
-                                <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-                                    <span>Diterbitkan oleh: <strong class="text-slate-700">${item.authorRole}</strong></span>
-                                    ${item.updatedBy ? `<span>Diedit oleh: <strong>${item.updatedBy}</strong></span>` : ''}
+                                <div class="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                                    <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold">
+                                        <i data-lucide="user-check" class="w-3.5 h-3.5 text-teal-600"></i>
+                                        Diterbitkan oleh: <strong class="text-slate-900">${item.authorRole}${item.authorName ? ` (${item.authorName})` : ''}</strong>
+                                    </span>
+                                    ${item.updatedBy ? `<span class="text-amber-700 font-semibold">Terakhir diedit oleh: <strong>${item.updatedBy}${item.updatedName ? ` (${item.updatedName})` : ''}</strong></span>` : ''}
                                 </div>
                             </div>
                         `).join('')}
@@ -1281,7 +1238,10 @@
             const category = document.getElementById('info-category').value;
             const content = document.getElementById('info-content').value.trim();
             const pinned = document.getElementById('info-pinned').checked;
-            const roleLabel = currentRole === 'kepsek' ? 'Kepala Sekolah' : 'Operator';
+            const roleLabel = currentRole === 'kepsek' ? 'Kepala Sekolah' : 'Operator Sekolah';
+            const publisherName = currentRole === 'kepsek'
+                ? (db.settings.principalName || 'Kepala Sekolah')
+                : `Admin ${db.settings.schoolName}`;
 
             if (!Array.isArray(db.announcements)) db.announcements = [];
 
@@ -1295,6 +1255,7 @@
                         content,
                         pinned,
                         updatedBy: roleLabel,
+                        updatedName: publisherName,
                         date: getTodayStr(0)
                     };
                 }
@@ -1308,6 +1269,7 @@
                     content,
                     pinned,
                     authorRole: roleLabel,
+                    authorName: publisherName,
                     date: getTodayStr(0)
                 });
                 showToast("Informasi baru berhasil diterbitkan!", "success");
