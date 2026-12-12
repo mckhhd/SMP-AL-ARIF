@@ -758,7 +758,12 @@
         let currentTab = 'absensi';
         let attendanceTargetType = 'student'; // 'student' | 'teacher'
         let attendanceSessionMode = 'in'; // 'in' | 'out'
-        let rekapTargetType = 'student'; // 'student' | 'teacher'
+        let rekapTargetType = 'student'; // 'student' | 'teacher' | 'grades'
+        let rekapPeriodType = 'daily'; // 'daily' | 'weekly' | 'monthly' | 'semester' | 'yearly'
+        let rekapDateRef = getTodayStr(0);
+        let rekapMonthRef = getTodayStr(0).slice(0, 7);
+        let rekapYearRef = String(new Date().getFullYear());
+        let rekapClassFilter = 'ALL';
         let editingAnnouncementId = null;
         let gradeFilter = {
             className: '7A',
@@ -1467,6 +1472,47 @@
             const currentGas = localStorage.getItem('sipintar_gas_sync_url') || '';
             container.innerHTML = `
                 <div class="space-y-6">
+                    <!-- Panel On/Off Absensi & Nilai (Kontrol Operator) -->
+                    <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
+                        <div>
+                            <span class="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 text-[11px] font-bold uppercase">Panel Sakelar Fitur</span>
+                            <h2 class="text-lg font-extrabold text-slate-900 mt-1">Kontrol On / Off Akses Absensi & Input Nilai</h2>
+                            <p class="text-xs text-slate-500">Operator dapat membuka atau mengunci akses presensi dan penginputan nilai bagi Guru sewaktu-waktu.</p>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div class="p-4 rounded-2xl border-2 ${db.appControls.attendanceOpen ? 'border-emerald-300 bg-emerald-50/50' : 'border-rose-300 bg-rose-50/50'} flex items-center justify-between gap-3">
+                                <div>
+                                    <div class="flex items-center gap-2">
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${db.appControls.attendanceOpen ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}">
+                                            ${db.appControls.attendanceOpen ? 'ON • DIBUKA' : 'OFF • DIKUNCI'}
+                                        </span>
+                                        <h3 class="text-sm font-extrabold text-slate-900">Akses Absensi Wajah</h3>
+                                    </div>
+                                    <p class="text-xs text-slate-600 mt-1">${db.appControls.attendanceOpen ? 'Guru dapat melakukan presensi masuk & keluar.' : 'Form presensi dikunci sementara oleh Operator.'}</p>
+                                </div>
+                                <button type="button" onclick="toggleFeatureAccess('attendanceOpen')" class="px-4 py-2.5 rounded-xl font-extrabold text-xs shadow transition shrink-0 ${db.appControls.attendanceOpen ? 'bg-rose-600 hover:bg-rose-700 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'}">
+                                    ${db.appControls.attendanceOpen ? 'Matikan (OFF)' : 'Aktifkan (ON)'}
+                                </button>
+                            </div>
+
+                            <div class="p-4 rounded-2xl border-2 ${db.appControls.gradingOpen ? 'border-emerald-300 bg-emerald-50/50' : 'border-rose-300 bg-rose-50/50'} flex items-center justify-between gap-3">
+                                <div>
+                                    <div class="flex items-center gap-2">
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${db.appControls.gradingOpen ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}">
+                                            ${db.appControls.gradingOpen ? 'ON • DIBUKA' : 'OFF • DIKUNCI'}
+                                        </span>
+                                        <h3 class="text-sm font-extrabold text-slate-900">Akses Input Nilai Siswa</h3>
+                                    </div>
+                                    <p class="text-xs text-slate-600 mt-1">${db.appControls.gradingOpen ? 'Guru dapat menginput & mengubah nilai siswa.' : 'Penginputan nilai dikunci sementara oleh Operator.'}</p>
+                                </div>
+                                <button type="button" onclick="toggleFeatureAccess('gradingOpen')" class="px-4 py-2.5 rounded-xl font-extrabold text-xs shadow transition shrink-0 ${db.appControls.gradingOpen ? 'bg-rose-600 hover:bg-rose-700 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'}">
+                                    ${db.appControls.gradingOpen ? 'Matikan (OFF)' : 'Aktifkan (ON)'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- Pengaturan Jam Masuk & Batas Masuk -->
                     <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
                         <div>
@@ -1569,6 +1615,14 @@
         function toggleHolidayMode() {
             db.appControls.holidayMode = document.getElementById('ctrl-holiday-mode').checked;
             saveDatabase();
+            renderView();
+        }
+
+        function toggleFeatureAccess(key) {
+            db.appControls[key] = !db.appControls[key];
+            saveDatabase();
+            const label = key === 'attendanceOpen' ? 'Akses Absensi' : 'Akses Input Nilai';
+            showToast(`${label} kini ${db.appControls[key] ? 'DIAKTIFKAN (ON)' : 'DINONAKTIFKAN (OFF)'}!`, db.appControls[key] ? "success" : "warning");
             renderView();
         }
 
@@ -1740,170 +1794,195 @@
         // 7. MODUL ABSENSI WAJAH & MANUAL (SISWA & GURU | MASUK & KELUAR KELAS)
         // =========================================================================
         function renderGuruAbsensiView(container) {
-            const today = getTodayStr(0);
-            const isTeacherMode = attendanceTargetType === 'teacher';
+            if (!db.appControls.attendanceOpen && currentRole !== 'operator') {
+                container.innerHTML = `
+                    <div class="bg-white rounded-2xl border-2 border-rose-200 p-8 text-center space-y-3 shadow-sm">
+                        <div class="w-14 h-14 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+                            <i data-lucide="lock" class="w-7 h-7"></i>
+                        </div>
+                        <h2 class="text-lg sm:text-xl font-extrabold text-slate-900">Akses Absensi Sedang Dinonaktifkan (OFF)</h2>
+                        <p class="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">Operator Sekolah saat ini mengunci fitur pengisian presensi. Silakan hubungi Operator Sekolah apabila jam presensi perlu dibuka kembali.</p>
+                    </div>
+                `;
+                return;
+            }
+
+            const isTeacher = attendanceTargetType === 'teacher';
             const isOutSession = attendanceSessionMode === 'out';
-            const pool = isTeacherMode ? db.teachers : db.students;
-            const todayRecords = isTeacherMode
+            const today = getTodayStr(0);
+            const pool = isTeacher ? db.teachers : db.students;
+            const todayLogs = isTeacher
                 ? (db.teacherAttendance || []).filter(a => a.date === today)
                 : db.attendance.filter(a => a.date === today);
 
-            const selectedId = pool[0]?.id || '';
-
             container.innerHTML = `
                 <div class="space-y-6">
-                    <!-- Sakelar Siswa vs Guru & Masuk Kelas vs Keluar Kelas -->
-                    <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div class="flex gap-2">
-                            <button type="button" onclick="setAttendanceTargetType('student')" class="px-4 py-2 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${!isTeacherMode ? 'bg-teal-600 text-white shadow' : 'bg-slate-100 text-slate-700'}">
-                                <i data-lucide="users" class="w-4 h-4"></i> Absensi Siswa
-                            </button>
-                            <button type="button" onclick="setAttendanceTargetType('teacher')" class="px-4 py-2 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${isTeacherMode ? 'bg-indigo-600 text-white shadow' : 'bg-slate-100 text-slate-700'}">
-                                <i data-lucide="user-check" class="w-4 h-4"></i> Absensi Guru
-                            </button>
+                    <!-- Pemilih Target (Siswa / Guru) & Sesi (Masuk Kelas / Keluar Kelas) -->
+                    <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                                <h2 class="text-lg font-extrabold text-slate-900">Presensi Wajah & Kehadiran Harian</h2>
+                                <p class="text-xs text-slate-500">Jam Masuk: <strong>${db.settings.entryTime} WIB</strong> (Batas: <strong>${getCalculatedLateThreshold()} WIB</strong>) • Jam Keluar: <strong>${db.settings.dismissalTime || '14:00'} WIB</strong></p>
+                            </div>
+                            <div class="flex flex-wrap gap-2">
+                                <button type="button" onclick="setAttendanceTargetType('student')" class="px-3.5 py-2 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${!isTeacher ? 'bg-teal-600 text-white shadow' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">
+                                    <i data-lucide="users" class="w-3.5 h-3.5"></i> Absensi Siswa
+                                </button>
+                                <button type="button" onclick="setAttendanceTargetType('teacher')" class="px-3.5 py-2 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${isTeacher ? 'bg-indigo-600 text-white shadow' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">
+                                    <i data-lucide="user-check" class="w-3.5 h-3.5"></i> Absensi Guru
+                                </button>
+                            </div>
                         </div>
 
-                        <div class="flex gap-2">
-                            <button type="button" onclick="setAttendanceSessionMode('in')" class="px-3.5 py-2 rounded-xl text-xs font-bold transition ${!isOutSession ? 'bg-emerald-600 text-white shadow' : 'bg-slate-100 text-slate-700'}">
-                                Masuk Kelas (${db.settings.entryTime})
+                        <!-- Pilih Sesi Masuk Kelas vs Keluar Kelas -->
+                        <div class="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
+                            <button type="button" onclick="setAttendanceSessionMode('in')" class="p-3 rounded-xl border-2 text-left transition flex items-center gap-2.5 ${!isOutSession ? 'border-emerald-600 bg-emerald-50 text-emerald-950' : 'border-slate-200 bg-white text-slate-600'}">
+                                <div class="w-8 h-8 rounded-lg ${!isOutSession ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-500'} flex items-center justify-center shrink-0">
+                                    <i data-lucide="log-in" class="w-4 h-4"></i>
+                                </div>
+                                <div>
+                                    <p class="text-xs sm:text-sm font-extrabold">Absensi Masuk Kelas</p>
+                                    <p class="text-[11px] opacity-80">Catat jam hadir pagi / masuk</p>
+                                </div>
                             </button>
-                            <button type="button" onclick="setAttendanceSessionMode('out')" class="px-3.5 py-2 rounded-xl text-xs font-bold transition ${isOutSession ? 'bg-amber-600 text-white shadow' : 'bg-slate-100 text-slate-700'}">
-                                Keluar Kelas (${db.settings.dismissalTime || '14:00'})
+                            <button type="button" onclick="setAttendanceSessionMode('out')" class="p-3 rounded-xl border-2 text-left transition flex items-center gap-2.5 ${isOutSession ? 'border-amber-600 bg-amber-50 text-amber-950' : 'border-slate-200 bg-white text-slate-600'}">
+                                <div class="w-8 h-8 rounded-lg ${isOutSession ? 'bg-amber-600 text-white' : 'bg-slate-100 text-slate-500'} flex items-center justify-center shrink-0">
+                                    <i data-lucide="log-out" class="w-4 h-4"></i>
+                                </div>
+                                <div>
+                                    <p class="text-xs sm:text-sm font-extrabold">Absensi Keluar Kelas</p>
+                                    <p class="text-[11px] opacity-80">Catat jam pulang / selesai</p>
+                                </div>
                             </button>
                         </div>
                     </div>
 
-                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        <!-- Kolom Kamera Verifikasi Wajah -->
-                        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+                    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                        <!-- Kolom Kamera Pemindai Wajah -->
+                        <div class="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
                             <div class="flex items-center justify-between">
-                                <div>
-                                    <h2 class="text-base sm:text-lg font-extrabold text-slate-900">Pemindai Wajah ${isTeacherMode ? 'Guru' : 'Siswa'}</h2>
-                                    <p class="text-xs text-slate-500">Sesi: <strong class="${isOutSession ? 'text-amber-700' : 'text-emerald-700'}">${isOutSession ? 'Keluar / Pulang Kelas' : 'Masuk Kelas'}</strong> • Batas Masuk: <strong>${getCalculatedLateThreshold()} WIB</strong></p>
-                                </div>
+                                <span class="text-xs font-extrabold uppercase tracking-wider ${isTeacher ? 'text-indigo-700' : 'text-teal-700'}">
+                                    Kamera Pemindai Wajah (${isTeacher ? 'Guru' : 'Siswa'})
+                                </span>
                                 <label class="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer">
-                                    <input type="checkbox" id="auto-record-toggle" ${autoRecordMode ? 'checked' : ''} onchange="autoRecordMode = this.checked" class="w-4 h-4 accent-teal-600">
-                                    Auto-Absen
+                                    <input type="checkbox" id="auto-record-toggle" ${autoRecordMode ? 'checked' : ''} onchange="toggleAutoRecordMode()" class="w-4 h-4 accent-teal-600 rounded">
+                                    Catat Otomatis
                                 </label>
                             </div>
 
-                            <div class="face-bracket relative rounded-2xl overflow-hidden bg-slate-900 aspect-[4/3] flex items-center justify-center">
+                            <div class="relative aspect-[4/3] bg-slate-950 rounded-2xl overflow-hidden face-bracket flex items-center justify-center">
                                 <video id="face-video" autoplay playsinline muted class="w-full h-full object-cover hidden"></video>
-                                <canvas id="face-overlay-canvas" class="absolute inset-0 w-full h-full pointer-events-none z-10"></canvas>
+                                <canvas id="face-overlay-canvas" class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
                                 <div id="scanner-laser-line" class="scanner-laser hidden"></div>
-                                <div id="camera-placeholder" class="text-center p-6 text-slate-300 space-y-2">
-                                    <i data-lucide="camera" class="w-10 h-10 mx-auto text-teal-400"></i>
-                                    <p class="text-xs font-semibold">Ketuk tombol di bawah untuk mengaktifkan kamera pemindai wajah</p>
+                                <div id="camera-placeholder" class="text-center p-6 space-y-3">
+                                    <div class="w-14 h-14 rounded-2xl bg-slate-800 text-teal-400 flex items-center justify-center mx-auto">
+                                        <i data-lucide="camera" class="w-7 h-7"></i>
+                                    </div>
+                                    <p class="text-xs text-slate-300">Ketuk <strong>Buka Kamera</strong> untuk mulai memindai wajah ${isTeacher ? 'Guru' : 'Siswa'}</p>
                                 </div>
                             </div>
 
-                            <div id="face-live-status" class="px-3.5 py-2.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold text-center">
+                            <p id="face-live-status" class="text-xs font-semibold text-center text-slate-600 bg-slate-50 py-2 px-3 rounded-xl border border-slate-200">
                                 Kamera belum aktif
-                            </div>
+                            </p>
 
-                            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                            <div class="grid grid-cols-3 gap-2">
                                 <button type="button" onclick="startFaceCamera()" class="py-2.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow">
                                     <i data-lucide="video" class="w-4 h-4"></i> Buka Kamera
                                 </button>
                                 <button type="button" onclick="switchCameraFacing()" class="py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5">
-                                    <i data-lucide="refresh-cw" class="w-4 h-4"></i> Balik Kamera
+                                    <i data-lucide="refresh-cw" class="w-4 h-4"></i> Putar
                                 </button>
-                                <button type="button" id="btn-enroll-face" onclick="enrollCurrentFaceToStudent()" class="col-span-2 sm:col-span-1 py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5 shadow">
+                                <button type="button" onclick="enrollCurrentFaceToStudent()" class="py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow">
                                     <i data-lucide="user-plus" class="w-4 h-4"></i> Daftarkan Wajah
                                 </button>
                             </div>
                         </div>
 
-                        <!-- Kolom Input Manual & Profil Wajah Terpilih -->
-                        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-                            <h3 class="text-base font-extrabold text-slate-900">Pencatatan & Pendaftaran Wajah ${isTeacherMode ? 'Guru' : 'Siswa'}</h3>
+                        <!-- Kolom Pemilihan Manual, Status Wajah & WhatsApp -->
+                        <div class="lg:col-span-6 space-y-4">
+                            <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+                                <h3 class="font-bold text-slate-900 text-sm">Pilih ${isTeacher ? 'Guru / Pendidik' : 'Siswa'} & Catat Manual</h3>
 
-                            <form onsubmit="submitManualAttendance(event)" class="space-y-3.5">
-                                <div>
-                                    <label class="block text-xs font-bold text-slate-700 mb-1">Pilih Nama ${isTeacherMode ? 'Guru / Tendik' : 'Siswa'}</label>
-                                    <select id="att-student-select" onchange="onStudentSelectChange()" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold bg-white">
-                                        ${pool.map(p => `
-                                            <option value="${p.id}" ${p.id === selectedId ? 'selected' : ''}>
-                                                ${isTeacherMode ? `${p.name} (${p.roleTitle || p.subject})` : `[${p.className}] ${p.name}`}
-                                            </option>
-                                        `).join('')}
-                                    </select>
-                                </div>
+                                <form onsubmit="submitManualAttendance(event)" class="space-y-3">
+                                    <div>
+                                        <label class="block text-xs font-bold text-slate-700 mb-1">Nama ${isTeacher ? 'Guru' : 'Siswa'}</label>
+                                        <select id="att-student-select" onchange="onStudentSelectChange()" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold bg-white">
+                                            ${pool.map(p => `<option value="${p.id}">${p.name} ${isTeacher ? `(${p.roleTitle || p.subject})` : `(Kelas ${p.className})`}</option>`).join('')}
+                                        </select>
+                                    </div>
 
-                                <div id="selected-person-face-info" class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs"></div>
+                                    <!-- Status Sampel Wajah & Tombol Reset Wajah -->
+                                    <div id="selected-face-info-box" class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"></div>
 
-                                <div>
-                                    <label class="block text-xs font-bold text-slate-700 mb-1">Status Kehadiran (${isOutSession ? 'Sesi Keluar Kelas' : 'Sesi Masuk Kelas'})</label>
-                                    <select id="att-status-select" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold bg-white">
-                                        ${isOutSession ? `
-                                            <option value="Keluar Kelas">Keluar Kelas / Pulang Tepat Waktu</option>
-                                            <option value="Izin Pulang Awal">Izin Pulang Lebih Awal</option>
-                                        ` : `
-                                            <option value="Otomatis">Otomatis Sesuai Jam (${db.settings.entryTime} / Batas ${getCalculatedLateThreshold()})</option>
-                                            <option value="Hadir">Hadir Tepat Waktu</option>
-                                            <option value="Terlambat">Terlambat</option>
-                                            <option value="Izin">Izin</option>
-                                            <option value="Sakit">Sakit</option>
-                                            <option value="Alpha">Alpha</option>
-                                        `}
-                                    </select>
-                                </div>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label class="block text-xs font-bold text-slate-700 mb-1">Status Kehadiran</label>
+                                            <select id="att-status-select" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold bg-white">
+                                                ${isOutSession ? `
+                                                    <option value="Keluar Kelas">Keluar Kelas / Pulang</option>
+                                                    <option value="Izin Pulang Awal">Izin Pulang Awal</option>
+                                                ` : `
+                                                    <option value="Otomatis">Otomatis Sesuai Jam (${db.settings.entryTime})</option>
+                                                    <option value="Hadir">Hadir Tepat Waktu</option>
+                                                    <option value="Terlambat">Terlambat</option>
+                                                    <option value="Sakit">Sakit</option>
+                                                    <option value="Izin">Izin</option>
+                                                    <option value="Alpha">Alpha</option>
+                                                `}
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label class="block text-xs font-bold text-slate-700 mb-1">Keterangan (Opsional)</label>
+                                            <input type="text" id="att-note-input" placeholder="Catatan singkat..." class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm">
+                                        </div>
+                                    </div>
 
-                                <div>
-                                    <label class="block text-xs font-bold text-slate-700 mb-1">Catatan Tambahan (Opsional)</label>
-                                    <input type="text" id="att-note-input" placeholder="Keterangan singkat..." class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs">
-                                </div>
+                                    <button type="submit" class="w-full py-3 rounded-xl ${isOutSession ? 'bg-amber-600 hover:bg-amber-700' : 'bg-teal-600 hover:bg-teal-700'} text-white font-bold text-xs sm:text-sm shadow transition flex items-center justify-center gap-2">
+                                        <i data-lucide="check-circle" class="w-4 h-4"></i>
+                                        Simpan ${isOutSession ? 'Absensi Keluar Kelas' : 'Absensi Masuk'}
+                                    </button>
+                                </form>
+                            </div>
 
-                                <button type="submit" class="w-full py-3 rounded-xl ${isTeacherMode ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-teal-600 hover:bg-teal-700'} text-white text-xs sm:text-sm font-bold shadow flex items-center justify-center gap-2">
-                                    <i data-lucide="check-circle-2" class="w-4 h-4"></i> Simpan Presensi ${isOutSession ? 'Keluar Kelas' : 'Masuk Kelas'}
-                                </button>
-                            </form>
-
-                            <!-- Kotak Notifikasi WhatsApp Wali Murid -->
-                            <div id="wa-notification-box" class="hidden p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2.5">
+                            <!-- Kotak Kirim Notifikasi WhatsApp Wali Murid -->
+                            <div id="wa-notification-box" class="hidden bg-emerald-50 rounded-2xl border border-emerald-200 p-4 space-y-3">
                                 <div class="flex items-center justify-between">
-                                    <span class="text-xs font-extrabold text-emerald-900">Kirim Notifikasi WhatsApp Wali Murid</span>
+                                    <span class="text-xs font-extrabold text-emerald-900 flex items-center gap-1.5">
+                                        <i data-lucide="message-circle" class="w-4 h-4"></i> Kirim Bukti ke WhatsApp Wali
+                                    </span>
                                     <span id="wa-target-label" class="text-[11px] font-bold text-emerald-700"></span>
                                 </div>
                                 <textarea id="wa-message-preview" rows="3" class="w-full rounded-xl border border-emerald-300 bg-white p-2.5 text-xs text-slate-700"></textarea>
                                 <div class="flex gap-2">
-                                    <button type="button" onclick="triggerSendWaFromBox()" class="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">Kirim WhatsApp</button>
-                                    <button type="button" onclick="copyWaMessage()" class="px-3 py-2 rounded-xl bg-white border border-emerald-300 text-emerald-800 text-xs font-bold">Salin</button>
+                                    <button type="button" onclick="triggerSendWaFromBox()" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow">Kirim WhatsApp Sekarang</button>
+                                    <button type="button" onclick="copyWaMessage()" class="px-3.5 py-2.5 rounded-xl bg-white border border-emerald-300 text-emerald-800 text-xs font-bold">Salin</button>
                                 </div>
                             </div>
                         </div>
                     </div>
 
-                    <!-- Daftar Riwayat Presensi Hari Ini -->
+                    <!-- Daftar Riwayat Absensi Hari Ini -->
                     <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
                         <div class="flex items-center justify-between">
-                            <h3 class="font-extrabold text-slate-900 text-sm sm:text-base">Log Presensi ${isTeacherMode ? 'Guru' : 'Siswa'} Hari Ini (${formatIndoDate(today)})</h3>
-                            <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-bold">${todayRecords.length} Catatan</span>
+                            <h3 class="font-bold text-slate-900 text-sm">Log Presensi ${isTeacher ? 'Guru' : 'Siswa'} Hari Ini (${formatIndoDate(today)})</h3>
+                            <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-bold">${todayLogs.length} Tercatat</span>
                         </div>
                         <div class="divide-y divide-slate-100">
-                            ${todayRecords.length === 0 ? `
-                                <p class="py-6 text-center text-xs text-slate-400">Belum ada presensi ${isTeacherMode ? 'guru' : 'siswa'} hari ini.</p>
-                            ` : todayRecords.slice().reverse().map(rec => {
-                                const person = pool.find(p => p.id === (isTeacherMode ? rec.teacherId : rec.studentId));
+                            ${todayLogs.length === 0 ? `
+                                <p class="py-6 text-center text-xs text-slate-400">Belum ada presensi ${isTeacher ? 'guru' : 'siswa'} yang tercatat hari ini.</p>
+                            ` : todayLogs.slice().reverse().map(rec => {
+                                const person = pool.find(p => p.id === (isTeacher ? rec.teacherId : rec.studentId));
                                 return `
                                     <div class="py-3 flex flex-wrap items-center justify-between gap-2">
                                         <div>
-                                            <p class="font-bold text-slate-900 text-sm">${person ? person.name : '-'}</p>
-                                            <p class="text-xs text-slate-500">
-                                                Masuk: <strong class="text-emerald-700">${rec.time || '-'}</strong>
-                                                ${rec.outTime ? ` • Keluar: <strong class="text-amber-700">${rec.outTime}</strong>` : ''}
-                                                • Status: <strong>${rec.status}</strong>
-                                            </p>
+                                            <p class="font-bold text-slate-900 text-xs sm:text-sm">${person ? person.name : 'Tidak diketahui'} ${!isTeacher && person ? `<span class="text-xs text-teal-700">(${person.className})</span>` : ''}</p>
+                                            <p class="text-[11px] text-slate-500">Masuk: <strong>${rec.time || '-'}</strong> • Keluar: <strong>${rec.outTime || '-'}</strong> • Metode: ${rec.method || 'Manual'}</p>
                                         </div>
                                         <div class="flex items-center gap-2">
-                                            ${!rec.outTime ? `
-                                                <button type="button" onclick="quickRecordExit('${rec.id}', ${isTeacherMode})" class="px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-600 text-amber-900 hover:text-white text-xs font-bold transition">
-                                                    Catat Keluar
-                                                </button>
-                                            ` : `<span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold">Sudah Keluar</span>`}
-                                            ${!isTeacherMode && person ? `
-                                                <button type="button" onclick="quickSendWaByRecord('${rec.id}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">WA</button>
-                                            ` : ''}
+                                            <span class="px-2.5 py-1 rounded-full text-[11px] font-bold ${rec.status === 'Hadir' ? 'bg-emerald-100 text-emerald-800' : rec.status === 'Terlambat' ? 'bg-amber-100 text-amber-800' : 'bg-sky-100 text-sky-800'}">${rec.status}</span>
+                                            ${!rec.outTime ? `<button type="button" onclick="quickRecordExit('${rec.id}', ${isTeacher})" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-200 text-[11px] font-bold transition">Keluar</button>` : ''}
+                                            ${!isTeacher ? `<button type="button" onclick="quickSendWaByRecord('${rec.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">WA</button>` : ''}
                                         </div>
                                     </div>
                                 `;
@@ -1926,44 +2005,59 @@
             renderView();
         }
 
+        function toggleAutoRecordMode() {
+            const cb = document.getElementById('auto-record-toggle');
+            autoRecordMode = cb ? cb.checked : !autoRecordMode;
+        }
+
         function onStudentSelectChange() {
             const sel = document.getElementById('att-student-select');
-            const infoBox = document.getElementById('selected-person-face-info');
+            const infoBox = document.getElementById('selected-face-info-box');
             if (!sel || !infoBox) return;
 
-            const isTeacherMode = attendanceTargetType === 'teacher';
-            const pool = isTeacherMode ? db.teachers : db.students;
+            const isTeacher = attendanceTargetType === 'teacher';
+            const pool = isTeacher ? db.teachers : db.students;
             const person = pool.find(p => p.id === sel.value);
             if (!person) return;
 
-            const count = Array.isArray(person.faceDescriptors) && person.faceDescriptors.length > 0
+            const sampleCount = Array.isArray(person.faceDescriptors) && person.faceDescriptors.length > 0
                 ? person.faceDescriptors.length
                 : (Array.isArray(person.faceDescriptor) && person.faceDescriptor.length >= 64 ? 1 : 0);
 
-            infoBox.innerHTML = count > 0 ? `
-                <span class="text-emerald-800 font-bold">✓ Wajah terdaftar (${count}/3 sampel)</span>
-                <button type="button" onclick="clearPersonFace('${person.id}', ${isTeacherMode})" class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-600 text-amber-900 hover:text-white text-[11px] font-bold transition">
-                    Reset Wajah
-                </button>
-            ` : `
-                <span class="text-slate-500">Belum ada sampel wajah terdaftar</span>
-                <span class="text-[11px] font-bold text-teal-700">Buka kamera lalu ketuk Daftarkan Wajah</span>
-            `;
+            if (sampleCount > 0) {
+                infoBox.innerHTML = `
+                    <span class="text-xs font-bold text-emerald-800 flex items-center gap-1.5">
+                        <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600"></i>
+                        Wajah Terdaftar (${sampleCount}/3 sampel)
+                    </span>
+                    <button type="button" onclick="clearPersonFace('${person.id}', ${isTeacher})" class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-600 text-amber-900 hover:text-white text-[11px] font-bold transition">
+                        Reset Wajah
+                    </button>
+                `;
+            } else {
+                infoBox.innerHTML = `
+                    <span class="text-xs font-semibold text-slate-600">Belum ada data wajah terdaftar</span>
+                    <button type="button" onclick="startFaceCamera()" class="px-2.5 py-1 rounded-lg bg-teal-600 text-white text-[11px] font-bold">
+                        Buka Kamera & Daftar
+                    </button>
+                `;
+            }
+            lucide.createIcons();
         }
 
-        function clearPersonFace(id, isTeacher) {
+        function clearPersonFace(personId, isTeacher) {
             const pool = isTeacher ? db.teachers : db.students;
-            const person = pool.find(p => p.id === id);
+            const person = pool.find(p => p.id === personId);
             if (!person) return;
 
             showConfirmModal(
-                `Reset Data Wajah ${person.name}?`,
-                "Data sampel wajah yang tersimpan akan dihapus sehingga Anda dapat merekam ulang wajah yang baru.",
+                "Reset Data Wajah?",
+                `Hapus sampel biometrik wajah milik ${person.name}? Anda dapat mendaftarkan ulang wajahnya kapan saja.`,
                 () => {
                     delete person.faceDescriptors;
                     delete person.faceDescriptor;
                     saveDatabase();
-                    showToast(`Data wajah ${person.name} berhasil direset!`, "success");
+                    showToast(`Data wajah ${person.name} berhasil direset.`, "info");
                     renderView();
                 },
                 "Ya, Reset Wajah",
@@ -1971,16 +2065,16 @@
             );
         }
 
-        function computeStatusByCurrentTime(customStatus) {
-            if (customStatus && customStatus !== 'Otomatis') return customStatus;
+        function computeStatusByCurrentTime(chosenStatus) {
+            if (chosenStatus && chosenStatus !== 'Otomatis') return chosenStatus;
             const now = new Date();
-            const nowMins = now.getHours() * 60 + now.getMinutes();
-            const [limH, limM] = getCalculatedLateThreshold().split(':').map(Number);
-            const limitMins = (limH || 7) * 60 + (limM || 15);
-            return nowMins > limitMins ? 'Terlambat' : 'Hadir';
+            const nowMinutes = now.getHours() * 60 + now.getMinutes();
+            const [thH, thM] = getCalculatedLateThreshold().split(':').map(Number);
+            const thresholdMinutes = (thH || 7) * 60 + (thM || 15);
+            return nowMinutes > thresholdMinutes ? 'Terlambat' : 'Hadir';
         }
 
-        function recordPersonAttendance(personId, isTeacher, sessionMode, statusChoice, note = '', method = 'Manual') {
+        function recordPersonAttendance(personId, isTeacher, sessionMode, statusChoice, note, method) {
             const today = getTodayStr(0);
             const nowTime = new Date().toTimeString().slice(0, 5);
             const list = isTeacher ? db.teacherAttendance : db.attendance;
@@ -2301,6 +2395,19 @@
         // 9. MODUL PENILAIAN SISWA & JURNAL MENGAJAR GURU
         // =========================================================================
         function renderGuruPenilaianView(container) {
+            if (!db.appControls.gradingOpen && currentRole !== 'operator') {
+                container.innerHTML = `
+                    <div class="bg-white rounded-2xl border-2 border-rose-200 p-8 text-center space-y-3 shadow-sm">
+                        <div class="w-14 h-14 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+                            <i data-lucide="lock" class="w-7 h-7"></i>
+                        </div>
+                        <h2 class="text-lg sm:text-xl font-extrabold text-slate-900">Akses Input Nilai Sedang Dinonaktifkan (OFF)</h2>
+                        <p class="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">Operator Sekolah sedang menutup periode penginputan nilai. Anda tetap dapat melihat dan mengunduh rekap nilai pada menu Rekap Word.</p>
+                    </div>
+                `;
+                return;
+            }
+
             const classes = [...new Set(db.students.map(s => s.className))];
             if (!classes.includes(gradeFilter.className) && classes.length > 0) {
                 gradeFilter.className = classes[0];
@@ -2622,18 +2729,195 @@
         // =========================================================================
         // 10. REKAP LAPORAN WORD (.DOC), LOGO SEKOLAH & DASHBOARD KEPALA SEKOLAH
         // =========================================================================
+        function getDateRangeForRekapPeriod() {
+            if (rekapPeriodType === 'daily') {
+                const d = rekapDateRef || getTodayStr(0);
+                return { start: d, end: d, label: `Harian — ${formatIndoDate(d)}` };
+            }
+            if (rekapPeriodType === 'weekly') {
+                const ref = new Date((rekapDateRef || getTodayStr(0)) + 'T00:00:00');
+                const day = ref.getDay(); // 0=Min, 1=Sen
+                const diffToMon = day === 0 ? -6 : 1 - day;
+                const mon = new Date(ref);
+                mon.setDate(ref.getDate() + diffToMon);
+                const sun = new Date(mon);
+                sun.setDate(mon.getDate() + 6);
+                const sStr = mon.toISOString().split('T')[0];
+                const eStr = sun.toISOString().split('T')[0];
+                return { start: sStr, end: eStr, label: `Mingguan (${formatIndoDate(sStr)} s.d. ${formatIndoDate(eStr)})` };
+            }
+            if (rekapPeriodType === 'monthly') {
+                const ym = rekapMonthRef || getTodayStr(0).slice(0, 7);
+                const [y, m] = ym.split('-').map(Number);
+                const lastDay = new Date(y, m, 0).getDate();
+                const sStr = `${ym}-01`;
+                const eStr = `${ym}-${String(lastDay).padStart(2, '0')}`;
+                const months = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+                return { start: sStr, end: eStr, label: `Bulanan — ${months[(m || 1) - 1]} ${y}` };
+            }
+            if (rekapPeriodType === 'semester') {
+                const yr = Number(rekapYearRef || new Date().getFullYear());
+                const isGanjil = db.settings.activeSemester === 'Ganjil';
+                const sStr = isGanjil ? `${yr}-07-01` : `${yr}-01-01`;
+                const eStr = isGanjil ? `${yr}-12-31` : `${yr}-06-30`;
+                return { start: sStr, end: eStr, label: `Per Semester (${db.settings.activeSemester} • TA ${db.settings.academicYear})` };
+            }
+            const yr = rekapYearRef || String(new Date().getFullYear());
+            return { start: `${yr}-01-01`, end: `${yr}-12-31`, label: `Tahunan — Tahun ${yr}` };
+        }
+
+        function isDateWithinRange(dateStr, startStr, endStr) {
+            if (!dateStr) return false;
+            return dateStr >= startStr && dateStr <= endStr;
+        }
+
         function renderRekapView(container) {
-            const today = getTodayStr(0);
+            const range = getDateRangeForRekapPeriod();
+            const isGradesRekap = rekapTargetType === 'grades';
             const isTeacherRekap = rekapTargetType === 'teacher';
-            const records = isTeacherRekap
-                ? (db.teacherAttendance || []).filter(a => a.date === today)
-                : db.attendance.filter(a => a.date === today);
-            const pool = isTeacherRekap ? db.teachers : db.students;
+            const classes = ['ALL', ...new Set(db.students.map(s => s.className))];
+
+            let reportTitle = 'REKAPITULASI PRESENSI SISWA';
+            if (isTeacherRekap) reportTitle = 'REKAPITULASI PRESENSI GURU & TENDIK';
+            if (isGradesRekap) reportTitle = 'REKAPITULASI PENILAIAN AKADEMIK SISWA';
+
+            let tableHtml = '';
+
+            if (isGradesRekap) {
+                const filteredStudents = db.students.filter(s => rekapClassFilter === 'ALL' || s.className === rekapClassFilter);
+                const periodGrades = db.grades.filter(g => isDateWithinRange(g.date, range.start, range.end));
+
+                tableHtml = `
+                    <table class="w-full text-xs sm:text-sm border-collapse border border-slate-300">
+                        <thead>
+                            <tr class="bg-slate-100 text-slate-800">
+                                <th class="border border-slate-300 px-2.5 py-2 text-center w-10">No</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-left">NISN & Nama Siswa</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-center">Kelas</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-center">Jml Penilaian</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-center">Nilai Terendah</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-center">Nilai Tertinggi</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-center">Rata-Rata</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-center">Keterangan</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${filteredStudents.length === 0 ? `
+                                <tr><td colspan="8" class="border border-slate-300 px-3 py-6 text-center text-slate-400">Tidak ada data siswa.</td></tr>
+                            ` : filteredStudents.map((stu, idx) => {
+                                const sGrades = periodGrades.filter(g => g.studentId === stu.id);
+                                const scores = sGrades.map(g => Number(g.score || 0));
+                                const avg = scores.length ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1) : '-';
+                                const minVal = scores.length ? Math.min(...scores) : '-';
+                                const maxVal = scores.length ? Math.max(...scores) : '-';
+                                const ket = scores.length === 0 ? 'Belum Ada Nilai' : (Number(avg) >= (db.settings.kkm || 75) ? 'Tuntas KKM' : 'Perlu Remedial');
+                                return `
+                                    <tr>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center">${idx + 1}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2"><span class="font-semibold">${stu.name}</span><br><span class="text-[11px] text-slate-500">NISN: ${stu.nisn}</span></td>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center font-bold">${stu.className}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center">${scores.length}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center">${minVal}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center">${maxVal}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center font-extrabold">${avg}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center font-bold">${ket}</td>
+                                    </tr>
+                                `;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                `;
+            } else if (rekapPeriodType === 'daily') {
+                const rawRecords = isTeacherRekap
+                    ? (db.teacherAttendance || []).filter(a => a.date === range.start)
+                    : db.attendance.filter(a => a.date === range.start);
+                const pool = isTeacherRekap ? db.teachers : db.students.filter(s => rekapClassFilter === 'ALL' || s.className === rekapClassFilter);
+
+                tableHtml = `
+                    <table class="w-full text-xs sm:text-sm border-collapse border border-slate-300">
+                        <thead>
+                            <tr class="bg-slate-100 text-slate-800">
+                                <th class="border border-slate-300 px-3 py-2 text-center w-10">No</th>
+                                <th class="border border-slate-300 px-3 py-2 text-left">Nama Lengkap</th>
+                                <th class="border border-slate-300 px-3 py-2 text-left">${isTeacherRekap ? 'Jabatan / Mapel' : 'Kelas'}</th>
+                                <th class="border border-slate-300 px-3 py-2 text-center">Jam Masuk</th>
+                                <th class="border border-slate-300 px-3 py-2 text-center">Jam Keluar</th>
+                                <th class="border border-slate-300 px-3 py-2 text-center">Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${pool.length === 0 ? `
+                                <tr><td colspan="6" class="border border-slate-300 px-3 py-6 text-center text-slate-400">Tidak ada data.</td></tr>
+                            ` : pool.map((person, idx) => {
+                                const r = rawRecords.find(rec => (isTeacherRekap ? rec.teacherId : rec.studentId) === person.id);
+                                return `
+                                    <tr>
+                                        <td class="border border-slate-300 px-3 py-2 text-center">${idx + 1}</td>
+                                        <td class="border border-slate-300 px-3 py-2 font-semibold">${person.name}</td>
+                                        <td class="border border-slate-300 px-3 py-2">${isTeacherRekap ? (person.roleTitle || person.subject) : person.className}</td>
+                                        <td class="border border-slate-300 px-3 py-2 text-center">${r ? (r.time || '-') : '-'}</td>
+                                        <td class="border border-slate-300 px-3 py-2 text-center">${r ? (r.outTime || '-') : '-'}</td>
+                                        <td class="border border-slate-300 px-3 py-2 text-center font-bold">${r ? r.status : 'Belum Absen'}</td>
+                                    </tr>
+                                `;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                `;
+            } else {
+                // Ringkasan Akumulasi (Mingguan, Bulanan, Per Semester, Tahunan)
+                const periodRecords = (isTeacherRekap ? (db.teacherAttendance || []) : db.attendance)
+                    .filter(a => isDateWithinRange(a.date, range.start, range.end));
+                const pool = isTeacherRekap ? db.teachers : db.students.filter(s => rekapClassFilter === 'ALL' || s.className === rekapClassFilter);
+
+                tableHtml = `
+                    <table class="w-full text-xs sm:text-sm border-collapse border border-slate-300">
+                        <thead>
+                            <tr class="bg-slate-100 text-slate-800">
+                                <th class="border border-slate-300 px-2.5 py-2 text-center w-10">No</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-left">Nama Lengkap</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-center">${isTeacherRekap ? 'Jabatan' : 'Kelas'}</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-center">Hadir</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-center">Terlambat</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-center">Sakit</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-center">Izin</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-center">Alpha</th>
+                                <th class="border border-slate-300 px-2.5 py-2 text-center">Total Hadir</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${pool.length === 0 ? `
+                                <tr><td colspan="9" class="border border-slate-300 px-3 py-6 text-center text-slate-400">Tidak ada data.</td></tr>
+                            ` : pool.map((person, idx) => {
+                                const pLogs = periodRecords.filter(rec => (isTeacherRekap ? rec.teacherId : rec.studentId) === person.id);
+                                const h = pLogs.filter(x => x.status === 'Hadir').length;
+                                const t = pLogs.filter(x => x.status === 'Terlambat').length;
+                                const s = pLogs.filter(x => x.status === 'Sakit').length;
+                                const iz = pLogs.filter(x => x.status === 'Izin').length;
+                                const al = pLogs.filter(x => x.status === 'Alpha').length;
+                                return `
+                                    <tr>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center">${idx + 1}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2 font-semibold">${person.name}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center">${isTeacherRekap ? (person.roleTitle || person.subject) : person.className}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center font-bold text-emerald-700">${h}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center font-bold text-amber-700">${t}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center">${s}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center">${iz}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center text-rose-700 font-bold">${al}</td>
+                                        <td class="border border-slate-300 px-2.5 py-2 text-center font-extrabold">${h + t}</td>
+                                    </tr>
+                                `;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                `;
+            }
 
             container.innerHTML = `
                 <div class="space-y-6">
                     <!-- Kartu Unggah Logo Sekolah -->
-                    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 no-print">
                         <div class="flex items-center gap-3.5">
                             <div class="w-14 h-14 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center overflow-hidden p-1 shrink-0">
                                 ${db.settings.schoolLogo ? `<img src="${db.settings.schoolLogo}" class="w-full h-full object-contain">` : `<i data-lucide="image" class="w-6 h-6 text-slate-400"></i>`}
@@ -2652,19 +2936,56 @@
                         </div>
                     </div>
 
-                    <!-- Filter Rekap & Tombol Unduh Word -->
-                    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-wrap items-center justify-between gap-3 no-print">
-                        <div class="flex gap-2">
-                            <button onclick="setRekapTargetType('student')" class="px-4 py-2 rounded-xl text-xs font-bold ${!isTeacherRekap ? 'bg-teal-600 text-white' : 'bg-slate-100 text-slate-700'}">Rekap Siswa</button>
-                            <button onclick="setRekapTargetType('teacher')" class="px-4 py-2 rounded-xl text-xs font-bold ${isTeacherRekap ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'}">Rekap Guru</button>
+                    <!-- Filter Jenis Rekap & Periode (Harian, Mingguan, Bulanan, Semester, Tahunan) -->
+                    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4 no-print">
+                        <div class="flex flex-wrap items-center justify-between gap-3">
+                            <div class="flex flex-wrap gap-2">
+                                <button onclick="setRekapTargetType('student')" class="px-3.5 py-2 rounded-xl text-xs font-bold ${rekapTargetType === 'student' ? 'bg-teal-600 text-white shadow' : 'bg-slate-100 text-slate-700'}">Absensi Siswa</button>
+                                <button onclick="setRekapTargetType('teacher')" class="px-3.5 py-2 rounded-xl text-xs font-bold ${rekapTargetType === 'teacher' ? 'bg-indigo-600 text-white shadow' : 'bg-slate-100 text-slate-700'}">Absensi Guru</button>
+                                <button onclick="setRekapTargetType('grades')" class="px-3.5 py-2 rounded-xl text-xs font-bold ${rekapTargetType === 'grades' ? 'bg-amber-600 text-white shadow' : 'bg-slate-100 text-slate-700'}">Rekap Nilai Siswa</button>
+                            </div>
+                            <div class="flex gap-2">
+                                <button onclick="exportRekapToWordDoc()" class="px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold flex items-center gap-1.5 shadow">
+                                    <i data-lucide="file-text" class="w-4 h-4"></i> Unduh Word (.doc)
+                                </button>
+                                <button onclick="window.print()" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5">
+                                    <i data-lucide="printer" class="w-4 h-4"></i> Cetak
+                                </button>
+                            </div>
                         </div>
-                        <div class="flex gap-2">
-                            <button onclick="exportRekapToWordDoc()" class="px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold flex items-center gap-1.5 shadow">
-                                <i data-lucide="file-text" class="w-4 h-4"></i> Unduh Word (.doc)
-                            </button>
-                            <button onclick="window.print()" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5">
-                                <i data-lucide="printer" class="w-4 h-4"></i> Cetak
-                            </button>
+
+                        <!-- Pilihan Rentang Periode -->
+                        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-600 mb-1">Periode Rekapitulasi</label>
+                                <select onchange="setRekapPeriodType(this.value)" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold bg-white">
+                                    <option value="daily" ${rekapPeriodType === 'daily' ? 'selected' : ''}>Harian</option>
+                                    <option value="weekly" ${rekapPeriodType === 'weekly' ? 'selected' : ''}>Mingguan</option>
+                                    <option value="monthly" ${rekapPeriodType === 'monthly' ? 'selected' : ''}>Bulanan</option>
+                                    <option value="semester" ${rekapPeriodType === 'semester' ? 'selected' : ''}>Per Semester</option>
+                                    <option value="yearly" ${rekapPeriodType === 'yearly' ? 'selected' : ''}>Tahunan</option>
+                                </select>
+                            </div>
+
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-600 mb-1">Pilih Waktu / Tanggal</label>
+                                ${rekapPeriodType === 'daily' || rekapPeriodType === 'weekly' ? `
+                                    <input type="date" value="${rekapDateRef}" onchange="rekapDateRef = this.value; renderView()" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold bg-white">
+                                ` : rekapPeriodType === 'monthly' ? `
+                                    <input type="month" value="${rekapMonthRef}" onchange="rekapMonthRef = this.value; renderView()" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold bg-white">
+                                ` : `
+                                    <input type="number" min="2020" max="2040" value="${rekapYearRef}" onchange="rekapYearRef = this.value; renderView()" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold bg-white">
+                                `}
+                            </div>
+
+                            ${!isTeacherRekap ? `
+                                <div>
+                                    <label class="block text-[11px] font-bold text-slate-600 mb-1">Filter Kelas</label>
+                                    <select onchange="rekapClassFilter = this.value; renderView()" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold bg-white">
+                                        ${classes.map(c => `<option value="${c}" ${rekapClassFilter === c ? 'selected' : ''}>${c === 'ALL' ? 'Semua Kelas' : 'Kelas ' + c}</option>`).join('')}
+                                    </select>
+                                </div>
+                            ` : '<div></div>'}
                         </div>
                     </div>
 
@@ -2680,45 +3001,17 @@
                         </div>
 
                         <div class="text-center">
-                            <h3 class="font-bold text-base uppercase underline">LAPORAN PRESENSI HARIAN ${isTeacherRekap ? 'GURU & TENDIK' : 'SISWA'}</h3>
-                            <p class="text-xs text-slate-500 mt-1">Tanggal: ${formatIndoDate(today)} • Jam Masuk: ${db.settings.entryTime} WIB • Jam Keluar: ${db.settings.dismissalTime || '14:00'} WIB</p>
+                            <h3 class="font-bold text-base uppercase underline">${reportTitle}</h3>
+                            <p class="text-xs text-slate-600 font-semibold mt-1">Periode: ${range.label}${!isTeacherRekap && rekapClassFilter !== 'ALL' ? ` • Kelas ${rekapClassFilter}` : ''}</p>
                         </div>
 
                         <div class="overflow-x-auto">
-                            <table class="w-full text-xs sm:text-sm border-collapse border border-slate-300">
-                                <thead>
-                                    <tr class="bg-slate-100 text-slate-800">
-                                        <th class="border border-slate-300 px-3 py-2 text-center w-10">No</th>
-                                        <th class="border border-slate-300 px-3 py-2 text-left">Nama Lengkap</th>
-                                        <th class="border border-slate-300 px-3 py-2 text-left">${isTeacherRekap ? 'Jabatan / Mapel' : 'Kelas'}</th>
-                                        <th class="border border-slate-300 px-3 py-2 text-center">Jam Masuk</th>
-                                        <th class="border border-slate-300 px-3 py-2 text-center">Jam Keluar</th>
-                                        <th class="border border-slate-300 px-3 py-2 text-center">Status</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    ${records.length === 0 ? `
-                                        <tr><td colspan="6" class="border border-slate-300 px-3 py-6 text-center text-slate-400">Belum ada catatan presensi pada tanggal ini.</td></tr>
-                                    ` : records.map((r, idx) => {
-                                        const person = pool.find(p => p.id === (isTeacherRekap ? r.teacherId : r.studentId));
-                                        return `
-                                            <tr>
-                                                <td class="border border-slate-300 px-3 py-2 text-center">${idx + 1}</td>
-                                                <td class="border border-slate-300 px-3 py-2 font-semibold">${person ? person.name : '-'}</td>
-                                                <td class="border border-slate-300 px-3 py-2">${person ? (isTeacherRekap ? (person.roleTitle || person.subject) : person.className) : '-'}</td>
-                                                <td class="border border-slate-300 px-3 py-2 text-center">${r.time || '-'}</td>
-                                                <td class="border border-slate-300 px-3 py-2 text-center">${r.outTime || '-'}</td>
-                                                <td class="border border-slate-300 px-3 py-2 text-center font-bold">${r.status}</td>
-                                            </tr>
-                                        `;
-                                    }).join('')}
-                                </tbody>
-                            </table>
+                            ${tableHtml}
                         </div>
 
                         <div class="pt-6 flex justify-end">
                             <div class="text-center text-xs sm:text-sm text-slate-800 min-w-[220px]">
-                                <p>Bojonegoro, ${formatIndoDate(today)}</p>
+                                <p>Bojonegoro, ${formatIndoDate(getTodayStr(0))}</p>
                                 <p class="mt-0.5">Kepala ${db.settings.schoolName},</p>
                                 <div class="h-16"></div>
                                 <p class="font-bold underline">${db.settings.principalName || '........................................'}</p>
@@ -2732,6 +3025,11 @@
 
         function setRekapTargetType(type) {
             rekapTargetType = type;
+            renderView();
+        }
+
+        function setRekapPeriodType(period) {
+            rekapPeriodType = period;
             renderView();
         }
 
