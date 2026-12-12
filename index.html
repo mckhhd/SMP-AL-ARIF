@@ -663,6 +663,8 @@
                 schoolLogo: "",
                 npsn: "20541908",
                 address: "Jl. Pondok Pinang, Kelurahan Ngrowo, Kabupaten Bojonegoro",
+                principalName: "H. Ahmad Fauzi, S.Pd., M.Pd",
+                principalNip: "197504122005011008",
                 academicYear: "2026/2027",
                 activeSemester: "Ganjil",
                 entryTime: "07:00",
@@ -950,6 +952,8 @@
             if (headerName) headerName.textContent = db.settings.schoolName;
             const sidebarName = document.getElementById('sidebar-school-name');
             if (sidebarName) sidebarName.textContent = db.settings.schoolName;
+            const sidebarSem = document.getElementById('sidebar-semester-info');
+            if (sidebarSem) sidebarSem.textContent = `TA ${db.settings.academicYear} • Semester ${db.settings.activeSemester}`;
         }
 
         function updateLoginHints() {
@@ -1018,6 +1022,7 @@
             if (role === 'operator') {
                 return [
                     { id: 'dashboard_op', label: 'Dashboard', icon: 'layout-dashboard' },
+                    { id: 'profil_sekolah', label: 'Profil Sekolah', icon: 'building-2' },
                     { id: 'peraturan_kontrol', label: 'Jam Masuk & Sandi', icon: 'clock' },
                     { id: 'kelola_siswa', label: 'Data Siswa', icon: 'users' },
                     { id: 'kelola_guru', label: 'Data Guru', icon: 'user-check' },
@@ -1098,6 +1103,7 @@
             }
 
             if (currentTab === 'dashboard_op') renderOperatorDashboardView(outlet);
+            else if (currentTab === 'profil_sekolah') renderOperatorProfilSekolahView(outlet);
             else if (currentTab === 'peraturan_kontrol') renderOperatorRulesControlView(outlet);
             else if (currentTab === 'kelola_siswa') renderOperatorSiswaView(outlet);
             else if (currentTab === 'kelola_guru') renderOperatorGuruView(outlet);
@@ -2264,6 +2270,11 @@
                 <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
                     <h3 class="font-bold text-slate-800 text-base">Akses Cepat Seluruh Modul Sekolah</h3>
                     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <button onclick="switchTab('profil_sekolah')" class="p-4 rounded-xl border border-slate-200 hover:border-teal-500 hover:bg-teal-50/40 text-left transition">
+                            <i data-lucide="building-2" class="w-5 h-5 text-cyan-600 mb-2"></i>
+                            <p class="font-bold text-slate-900 text-sm">Edit Profil Sekolah</p>
+                            <p class="text-xs text-slate-500 mt-0.5">Identitas, NPSN, Kepsek & Logo</p>
+                        </button>
                         <button onclick="switchTab('peraturan_kontrol')" class="p-4 rounded-xl border border-slate-200 hover:border-teal-500 hover:bg-teal-50/40 text-left transition">
                             <i data-lucide="clock" class="w-5 h-5 text-teal-600 mb-2"></i>
                             <p class="font-bold text-slate-900 text-sm">Atur Jam Masuk & Batas</p>
@@ -2279,127 +2290,117 @@
                             <p class="font-bold text-slate-900 text-sm">Edit / Tambah Guru</p>
                             <p class="text-xs text-slate-500 mt-0.5">Kelola NIP, mapel & jabatan</p>
                         </button>
-                        <button onclick="switchTab('absensi')" class="p-4 rounded-xl border border-slate-200 hover:border-teal-500 hover:bg-teal-50/40 text-left transition">
-                            <i data-lucide="scan-face" class="w-5 h-5 text-amber-600 mb-2"></i>
-                            <p class="font-bold text-slate-900 text-sm">Absensi Siswa & Guru</p>
-                            <p class="text-xs text-slate-500 mt-0.5">Masuk kelas & keluar kelas</p>
-                        </button>
                     </div>
                 </div>
             `;
         }
 
-        function renderOperatorRulesControlView(container) {
-            const lateLimit = getCalculatedLateThreshold();
-            const savedGasUrl = localStorage.getItem('sipintar_gas_sync_url') || '';
-
+        function renderOperatorProfilSekolahView(container) {
             container.innerHTML = `
                 <div class="space-y-6">
-                    <!-- 1. PENGATURAN JAM MASUK, BATAS MASUK & JAM KELUAR KELAS -->
-                    <div class="bg-white rounded-2xl border-2 border-teal-500 p-5 sm:p-6 shadow-sm space-y-4">
-                        <div class="flex items-center justify-between flex-wrap gap-2">
-                            <div>
-                                <span class="px-2.5 py-0.5 rounded-full bg-teal-100 text-teal-800 text-[11px] font-bold uppercase">Jadwal & Batas Keterlambatan</span>
-                                <h2 class="text-lg font-extrabold text-slate-900 mt-1">Pengaturan Jam Masuk, Batas Masuk & Jam Keluar Kelas</h2>
-                                <p class="text-xs text-slate-500">Sistem otomatis menentukan status <strong>Hadir</strong> vs <strong>Terlambat</strong> berdasarkan aturan jam di bawah ini.</p>
+                    <!-- Header & Logo Sekolah -->
+                    <div class="bg-gradient-to-r from-teal-700 to-emerald-700 rounded-2xl p-6 text-white shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div class="flex items-center gap-4">
+                            <div class="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-white/95 p-1.5 flex items-center justify-center shadow-md shrink-0 overflow-hidden">
+                                ${db.settings.schoolLogo
+                                    ? `<img src="${db.settings.schoolLogo}" alt="Logo Sekolah" class="w-full h-full object-contain">`
+                                    : `<i data-lucide="graduation-cap" class="w-9 h-9 text-teal-700"></i>`}
                             </div>
-                            <div class="px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-right">
-                                <p class="text-[11px] text-amber-700 font-semibold">Batas Akhir Masuk Aktif</p>
-                                <p class="text-base font-extrabold text-amber-900">${lateLimit} WIB</p>
+                            <div>
+                                <span class="px-2.5 py-0.5 rounded-full bg-white/15 text-[11px] font-bold uppercase tracking-wider">Identitas Satuan Pendidikan</span>
+                                <h1 class="text-xl sm:text-2xl font-extrabold mt-1">${db.settings.schoolName}</h1>
+                                <p class="text-xs sm:text-sm text-teal-100 mt-0.5">NPSN: ${db.settings.npsn || '-'} • TA ${db.settings.academicYear} (${db.settings.activeSemester})</p>
                             </div>
                         </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <label class="px-4 py-2.5 rounded-xl bg-white text-teal-900 hover:bg-teal-50 text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow">
+                                <i data-lucide="image-plus" class="w-4 h-4"></i> Ganti Logo
+                                <input type="file" accept="image/*" onchange="handleLogoUpload(event)" class="hidden">
+                            </label>
+                            ${db.settings.schoolLogo ? `
+                                <button type="button" onclick="removeSchoolLogo()" class="px-3 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">Hapus</button>
+                            ` : ''}
+                        </div>
+                    </div>
 
-                        <form onsubmit="saveScheduleSettings(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-4">
-                            <div>
-                                <label class="block text-xs font-bold text-slate-700 mb-1.5">Jam Masuk Sekolah / Kelas</label>
-                                <input type="time" id="cfg-entry-time" value="${db.settings.entryTime || '07:00'}" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold">
+                    <!-- Form Edit Profil Sekolah -->
+                    <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm">
+                        <h2 class="text-lg font-extrabold text-slate-900 mb-1 flex items-center gap-2">
+                            <i data-lucide="building-2" class="w-5 h-5 text-teal-600"></i> Edit Data Profil Sekolah
+                        </h2>
+                        <p class="text-xs text-slate-500 mb-5">Perubahan profil otomatis tampil di halaman login, header aplikasi, pesan WhatsApp, dan kop surat laporan Word.</p>
+
+                        <form onsubmit="saveSchoolProfileSettings(event)" class="space-y-4">
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 mb-1.5">Nama Resmi Sekolah</label>
+                                    <input type="text" id="prof-school-name" value="${db.settings.schoolName || ''}" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold focus:ring-2 focus:ring-teal-500">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 mb-1.5">NPSN (Nomor Pokok Sekolah Nasional)</label>
+                                    <input type="text" id="prof-npsn" value="${db.settings.npsn || ''}" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono focus:ring-2 focus:ring-teal-500">
+                                </div>
                             </div>
+
                             <div>
-                                <label class="block text-xs font-bold text-slate-700 mb-1.5">Toleransi Batas Masuk (Menit)</label>
-                                <input type="number" id="cfg-late-tolerance" min="0" max="120" value="${db.settings.lateToleranceMinutes ?? 15}" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold">
+                                <label class="block text-xs font-bold text-slate-700 mb-1.5">Alamat Lengkap Sekolah</label>
+                                <input type="text" id="prof-address" value="${db.settings.address || ''}" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-teal-500">
                             </div>
-                            <div>
-                                <label class="block text-xs font-bold text-slate-700 mb-1.5">Jam Keluar Kelas / Pulang</label>
-                                <input type="time" id="cfg-dismissal-time" value="${db.settings.dismissalTime || '14:00'}" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold">
+
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 mb-1.5">Nama Kepala Sekolah</label>
+                                    <input type="text" id="prof-principal-name" value="${db.settings.principalName || ''}" placeholder="Nama & Gelar Kepala Sekolah" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-teal-500">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 mb-1.5">NIP / NIY Kepala Sekolah</label>
+                                    <input type="text" id="prof-principal-nip" value="${db.settings.principalNip || ''}" placeholder="NIP / NIY" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono focus:ring-2 focus:ring-teal-500">
+                                </div>
                             </div>
-                            <div class="flex items-end">
-                                <button type="submit" class="w-full py-2.5 px-4 bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm rounded-xl shadow transition flex items-center justify-center gap-1.5">
-                                    <i data-lucide="save" class="w-4 h-4"></i> Simpan Jadwal
+
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 mb-1.5">Tahun Pelajaran</label>
+                                    <input type="text" id="prof-academic-year" value="${db.settings.academicYear || '2026/2027'}" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold focus:ring-2 focus:ring-teal-500">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 mb-1.5">Semester Aktif</label>
+                                    <select id="prof-semester" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold bg-white focus:ring-2 focus:ring-teal-500">
+                                        <option value="Ganjil" ${db.settings.activeSemester === 'Ganjil' ? 'selected' : ''}>Ganjil</option>
+                                        <option value="Genap" ${db.settings.activeSemester === 'Genap' ? 'selected' : ''}>Genap</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 mb-1.5">KKM Default Sekolah</label>
+                                    <input type="number" id="prof-kkm" min="50" max="100" value="${db.settings.kkm || 75}" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold focus:ring-2 focus:ring-teal-500">
+                                </div>
+                            </div>
+
+                            <div class="pt-2 flex justify-end">
+                                <button type="submit" class="px-6 py-3 bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm rounded-xl shadow-md transition flex items-center gap-2">
+                                    <i data-lucide="save" class="w-4 h-4"></i> Simpan Profil Sekolah
                                 </button>
                             </div>
                         </form>
                     </div>
-
-                    <!-- 2. KONTROL AKSES APLIKASI & KATA KUNCI LOGIN -->
-                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-                            <h3 class="font-bold text-slate-900 text-base flex items-center gap-2">
-                                <i data-lucide="sliders" class="w-5 h-5 text-teal-600"></i> Kontrol Fitur Aplikasi
-                            </h3>
-                            <div class="space-y-3 text-sm">
-                                <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
-                                    <span class="font-semibold text-slate-800">Buka Akses Absensi HP Guru</span>
-                                    <input type="checkbox" ${db.appControls.attendanceOpen ? 'checked' : ''} onchange="toggleAppControl('attendanceOpen', this.checked)" class="w-5 h-5 accent-teal-600">
-                                </label>
-                                <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
-                                    <span class="font-semibold text-slate-800">Buka Input Penilaian Guru</span>
-                                    <input type="checkbox" ${db.appControls.gradingOpen ? 'checked' : ''} onchange="toggleAppControl('gradingOpen', this.checked)" class="w-5 h-5 accent-teal-600">
-                                </label>
-                                <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
-                                    <span class="font-semibold text-slate-800">Wajibkan Verifikasi Foto Wajah</span>
-                                    <input type="checkbox" ${db.appControls.requireFacePhoto ? 'checked' : ''} onchange="toggleAppControl('requireFacePhoto', this.checked)" class="w-5 h-5 accent-teal-600">
-                                </label>
-                                <label class="flex items-center justify-between p-3 rounded-xl bg-amber-50 border border-amber-200 cursor-pointer">
-                                    <span class="font-semibold text-amber-900">Mode Pengumuman / Libur Sekolah</span>
-                                    <input type="checkbox" ${db.appControls.holidayMode ? 'checked' : ''} onchange="toggleAppControl('holidayMode', this.checked)" class="w-5 h-5 accent-amber-600">
-                                </label>
-                            </div>
-                        </div>
-
-                        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-                            <h3 class="font-bold text-slate-900 text-base flex items-center gap-2">
-                                <i data-lucide="key-round" class="w-5 h-5 text-indigo-600"></i> Kata Kunci / PIN Akses Peran
-                            </h3>
-                            <form onsubmit="savePasscodes(event)" class="space-y-3">
-                                <div>
-                                    <label class="block text-xs font-bold text-slate-700 mb-1">Kata Kunci Operator Sekolah</label>
-                                    <input type="text" id="pass-op" value="${db.settings.operatorPasscode}" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm font-mono">
-                                </div>
-                                <div>
-                                    <label class="block text-xs font-bold text-slate-700 mb-1">Kata Kunci Guru Piket / Mapel</label>
-                                    <input type="text" id="pass-guru" value="${db.settings.teacherPasscode}" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm font-mono">
-                                </div>
-                                <div>
-                                    <label class="block text-xs font-bold text-slate-700 mb-1">Kata Kunci Kepala Sekolah</label>
-                                    <input type="text" id="pass-kepsek" value="${db.settings.kepsekPasscode}" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm font-mono">
-                                </div>
-                                <button type="submit" class="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow">Simpan Perubahan Sandi</button>
-                            </form>
-                        </div>
-                    </div>
-
-                    <!-- 3. SINKRONISASI CLOUD ANTAR PERANGKAT -->
-                    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
-                        <h3 class="font-bold text-slate-900 text-base flex items-center gap-2">
-                            <i data-lucide="cloud" class="w-5 h-5 text-emerald-600"></i> Sinkronisasi Cloud Real-Time Antar Perangkat
-                        </h3>
-                        <div class="flex flex-col sm:flex-row gap-2">
-                            <input type="url" id="gas-url-input" value="${savedGasUrl}" placeholder="https://script.google.com/macros/s/.../exec" class="flex-1 rounded-xl border border-slate-300 px-3.5 py-2.5 text-xs font-mono">
-                            <button type="button" onclick="connectGasCloudUrl()" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0">Hubungkan Cloud</button>
-                            <button type="button" onclick="copyCloudSyncLink()" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0">Salin Link Sinkronisasi WA</button>
-                        </div>
-                    </div>
                 </div>
             `;
         }
 
-        function saveScheduleSettings(e) {
+        function saveSchoolProfileSettings(e) {
             e.preventDefault();
-            db.settings.entryTime = document.getElementById('cfg-entry-time').value;
-            db.settings.lateToleranceMinutes = parseInt(document.getElementById('cfg-late-tolerance').value, 10) || 0;
-            db.settings.dismissalTime = document.getElementById('cfg-dismissal-time').value;
+            db.settings.schoolName = document.getElementById('prof-school-name').value.trim();
+            db.settings.npsn = document.getElementById('prof-npsn').value.trim();
+            db.settings.address = document.getElementById('prof-address').value.trim();
+            db.settings.principalName = document.getElementById('prof-principal-name').value.trim();
+            db.settings.principalNip = document.getElementById('prof-principal-nip').value.trim();
+            db.settings.academicYear = document.getElementById('prof-academic-year').value.trim();
+            db.settings.activeSemester = document.getElementById('prof-semester').value;
+            db.settings.kkm = parseInt(document.getElementById('prof-kkm').value, 10) || 75;
+
             saveDatabase();
-            showToast(`Jadwal tersimpan! Masuk ${db.settings.entryTime}, Batas Masuk ${getCalculatedLateThreshold()} WIB.`, "success");
+            applySchoolLogoToUI();
+            showToast("Profil sekolah berhasil diperbarui & disinkronkan!", "success");
             renderView();
         }
 
@@ -2739,6 +2740,16 @@
                                     }).join('')}
                                 </tbody>
                             </table>
+                        </div>
+
+                        <div class="pt-6 flex justify-end">
+                            <div class="text-center text-xs sm:text-sm text-slate-800 min-w-[220px]">
+                                <p>Bojonegoro, ${formatIndoDate(today)}</p>
+                                <p class="mt-0.5">Kepala ${db.settings.schoolName},</p>
+                                <div class="h-16"></div>
+                                <p class="font-bold underline">${db.settings.principalName || '........................................'}</p>
+                                <p class="text-xs text-slate-600">NIP. ${db.settings.principalNip || '-'}</p>
+                            </div>
                         </div>
                     </div>
                 </div>
