@@ -237,7 +237,7 @@
                 <p id="sidebar-semester-info" class="mt-0.5">TA 2026/2027 • Semester Ganjil</p>
                     <div class="mt-3 flex items-center gap-1.5 text-emerald-400">
                     <span id="cloud-status-dot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                    <span id="cloud-status-text">Cloud Sync Real-time Aktif</span>
+                    <span id="cloud-status-text">Menyiapkan Cloud Sync...</span>
                 </div>
             </div>
         </aside>
@@ -260,6 +260,11 @@
                 <!-- Badge Peran & Logout Mobile -->
                 <div class="flex items-center gap-2">
                     <span id="mobile-role-badge" class="md:hidden px-2.5 py-1.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 text-[11px] font-bold">Operator</span>
+
+                    <button onclick="manualForceCloudSync()" title="Sinkronkan Data Antar Perangkat Sekarang" class="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 transition flex items-center gap-1 text-xs font-bold">
+                        <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+                        <span class="hidden sm:inline">Sync</span>
+                    </button>
 
                     <button onclick="installPWAHint()" title="Pasang di Layar Utama Android" class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition">
                         <i data-lucide="smartphone" class="w-4 h-4"></i>
@@ -285,7 +290,7 @@
     <!-- BOTTOM NAVIGATION BAR (KHUSUS ANDROID / MOBILE) -->
     <nav id="mobile-bottom-nav" class="md:hidden fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 z-30 flex justify-around items-center px-1 py-1.5 shadow-[0_-4px_15px_rgba(0,0,0,0.05)] no-print"></nav>
 
-    <!-- KONEKSI CLOUD REAL-TIME (FIREBASE FIRESTORE) UNTUK SINKRONISASI ANTAR PERANGKAT -->
+    <!-- KONEKSI CLOUD REAL-TIME (FIREBASE FIRESTORE & GOOGLE APPS SCRIPT WEBHOOK) -->
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
@@ -293,12 +298,53 @@
 
         window.cloudSyncEngine = {
             enabled: false,
+            mode: 'none', // 'firebase' | 'gas'
             db: null,
             docRef: null,
+            gasUrl: '',
+            pollTimer: null,
             isApplyingRemote: false,
             lastRemoteTimestamp: 0,
 
+            sanitizeDbForCloud(localDbObj) {
+                const copy = JSON.parse(JSON.stringify(localDbObj));
+                // Kompres/bersihkan foto kamera besar & kurangi dimensi vektor agar muat dalam 1MB dokumen cloud
+                if (Array.isArray(copy.attendance)) {
+                    copy.attendance.forEach(a => {
+                        if (a.photoData && a.photoData.length > 12000) {
+                            a.photoData = null;
+                        }
+                    });
+                }
+                if (Array.isArray(copy.students)) {
+                    copy.students.forEach(s => {
+                        if (Array.isArray(s.faceDescriptors) && s.faceDescriptors.length > 2) {
+                            s.faceDescriptors = s.faceDescriptors.slice(-2);
+                        }
+                    });
+                }
+                return copy;
+            },
+
             async init() {
+                if (this.pollTimer) {
+                    clearInterval(this.pollTimer);
+                    this.pollTimer = null;
+                }
+
+                // 1. Cek Google Apps Script URL (Cara termudah tanpa akun Firebase)
+                const savedGasUrl = localStorage.getItem('sipintar_gas_sync_url');
+                if (savedGasUrl && savedGasUrl.startsWith('https://script.google.com/')) {
+                    this.mode = 'gas';
+                    this.gasUrl = savedGasUrl;
+                    this.enabled = true;
+                    this.updateBadge(true, "Google Sheets Cloud Aktif");
+                    await this.pullFromGas();
+                    this.pollTimer = setInterval(() => this.pullFromGas(true), 8000);
+                    return;
+                }
+
+                // 2. Cek Firebase Config
                 try {
                     const customConfigStr = localStorage.getItem('sipintar_custom_firebase_cfg');
                     let configObj = null;
@@ -309,7 +355,8 @@
                     }
 
                     if (!configObj || !configObj.apiKey) {
-                        this.updateBadge(false, "Mode Offline (Atur Cloud di Operator)");
+                        this.enabled = false;
+                        this.updateBadge(false, "Belum Terhubung Cloud (Atur di Operator)");
                         return;
                     }
 
@@ -327,18 +374,25 @@
                     const appId = typeof __app_id !== 'undefined' ? __app_id : 'smp-al-arif-bojonegoro';
                     const schoolDocRef = doc(firestore, 'artifacts', appId, 'public', 'data', 'school_state', 'master_db');
 
+                    this.mode = 'firebase';
                     this.db = firestore;
                     this.docRef = schoolDocRef;
                     this.enabled = true;
                     this.updateBadge(true, "Cloud Sync Real-time Aktif");
 
-                    // Ambil data awal atau unggah data lokal pertama kali jika cloud masih kosong
                     const snap = await getDoc(schoolDocRef);
-                    if (!snap.exists() && window.db) {
+                    if (snap.exists() && snap.data()?.payloadJson) {
+                        const remoteData = snap.data();
+                        this.lastRemoteTimestamp = remoteData.updatedAt || Date.now();
+                        this.isApplyingRemote = true;
+                        if (typeof window.applyRemoteCloudDatabase === 'function') {
+                            window.applyRemoteCloudDatabase(JSON.parse(remoteData.payloadJson));
+                        }
+                        this.isApplyingRemote = false;
+                    } else if (window.db) {
                         await this.pushLocalToCloud(window.db);
                     }
 
-                    // Dengarkan perubahan real-time dari HP Guru / Laptop Operator / HP Kepsek lain
                     onSnapshot(schoolDocRef, (snapshot) => {
                         if (!snapshot.exists()) return;
                         const remoteData = snapshot.data();
@@ -367,27 +421,97 @@
                 }
             },
 
-            async pushLocalToCloud(localDbObj) {
-                if (!this.enabled || !this.docRef || this.isApplyingRemote) return;
+            async pullFromGas(silent = false) {
+                if (this.mode !== 'gas' || !this.gasUrl) return;
                 try {
-                    const nowTs = Date.now();
-                    this.lastRemoteTimestamp = nowTs;
-                    // Hindari menyimpan foto base64 raksasa ke dokumen 1MB agar selalu cepat & tidak melebihi kuota dokumen
-                    const sanitizedCopy = JSON.parse(JSON.stringify(localDbObj));
-                    if (Array.isArray(sanitizedCopy.attendance)) {
-                        sanitizedCopy.attendance.forEach(a => {
-                            if (a.photoData && a.photoData.length > 25000) {
-                                a.photoData = null;
+                    const res = await fetch(`${this.gasUrl}?action=get&t=${Date.now()}`);
+                    const json = await res.json();
+                    if (json && json.payloadJson) {
+                        const remoteTs = Number(json.updatedAt || 0);
+                        if (remoteTs > this.lastRemoteTimestamp) {
+                            this.lastRemoteTimestamp = remoteTs;
+                            this.isApplyingRemote = true;
+                            if (typeof window.applyRemoteCloudDatabase === 'function') {
+                                window.applyRemoteCloudDatabase(JSON.parse(json.payloadJson));
                             }
-                        });
+                            this.isApplyingRemote = false;
+                            if (!silent && typeof window.showToast === 'function') {
+                                window.showToast("Data terbaru berhasil ditarik dari Cloud!", "success");
+                            }
+                        }
+                    } else if (window.db) {
+                        await this.pushLocalToCloud(window.db);
                     }
-                    await setDoc(this.docRef, {
-                        payloadJson: JSON.stringify(sanitizedCopy),
-                        updatedAt: nowTs,
-                        schoolName: sanitizedCopy.settings?.schoolName || "SMP AL ARIF BOJONEGORO"
-                    });
                 } catch (err) {
-                    console.warn("Gagal mengirim pembaruan ke Cloud:", err);
+                    if (!silent) console.warn("Gagal menarik data Google Sheets:", err);
+                }
+            },
+
+            async pushLocalToCloud(localDbObj) {
+                if (!this.enabled || this.isApplyingRemote) return;
+                const nowTs = Date.now();
+                this.lastRemoteTimestamp = nowTs;
+                const sanitizedCopy = this.sanitizeDbForCloud(localDbObj);
+
+                if (this.mode === 'gas' && this.gasUrl) {
+                    try {
+                        await fetch(this.gasUrl, {
+                            method: 'POST',
+                            mode: 'no-cors',
+                            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                            body: JSON.stringify({
+                                action: 'set',
+                                updatedAt: nowTs,
+                                payloadJson: JSON.stringify(sanitizedCopy)
+                            })
+                        });
+                    } catch (err) {
+                        console.warn("Gagal kirim ke Google Sheets:", err);
+                    }
+                    return;
+                }
+
+                if (this.mode === 'firebase' && this.docRef) {
+                    try {
+                        await setDoc(this.docRef, {
+                            payloadJson: JSON.stringify(sanitizedCopy),
+                            updatedAt: nowTs,
+                            schoolName: sanitizedCopy.settings?.schoolName || "SMP AL ARIF BOJONEGORO"
+                        });
+                    } catch (err) {
+                        console.warn("Gagal mengirim pembaruan ke Firebase:", err);
+                    }
+                }
+            },
+
+            async forceManualSync() {
+                if (!this.enabled) {
+                    if (typeof window.showToast === 'function') {
+                        window.showToast("Perangkat belum terhubung Cloud. Minta Link Sinkronisasi dari Operator Sekolah.", "warning");
+                    }
+                    return;
+                }
+                if (typeof window.showToast === 'function') {
+                    window.showToast("Menyinkronkan data antar perangkat...", "info");
+                }
+                if (this.mode === 'gas') {
+                    await this.pullFromGas(false);
+                    if (window.db) await this.pushLocalToCloud(window.db);
+                } else if (this.mode === 'firebase' && this.docRef) {
+                    const snap = await getDoc(this.docRef);
+                    if (snap.exists() && snap.data()?.payloadJson) {
+                        const remoteData = snap.data();
+                        if ((remoteData.updatedAt || 0) > this.lastRemoteTimestamp) {
+                            this.lastRemoteTimestamp = remoteData.updatedAt;
+                            this.isApplyingRemote = true;
+                            window.applyRemoteCloudDatabase(JSON.parse(remoteData.payloadJson));
+                            this.isApplyingRemote = false;
+                        }
+                    }
+                    if (window.db) await this.pushLocalToCloud(window.db);
+                }
+                if (typeof window.showToast === 'function') {
+                    window.showToast("✅ Sinkronisasi selesai! Data antar perangkat sudah sama.", "success");
                 }
             },
 
@@ -402,6 +526,8 @@
                 if (text) text.textContent = label;
             }
         };
+
+        window.manualForceCloudSync = () => window.cloudSyncEngine.forceManualSync();
 
         window.addEventListener('DOMContentLoaded', () => {
             window.cloudSyncEngine.init();
@@ -3214,39 +3340,58 @@
                 </div>
 
                 <!-- 1B. PENGATURAN KONEKSI SINKRONISASI CLOUD ANTAR PERANGKAT (GITHUB / HP / LAPTOP) -->
-                <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+                <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-5">
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <div>
                             <h3 class="font-bold text-slate-800 text-base flex items-center gap-2">
                                 <i data-lucide="cloud" class="w-5 h-5 text-teal-600"></i> Sinkronisasi Cloud Real-Time Antar Perangkat
                             </h3>
-                            <p class="text-xs text-slate-500 mt-0.5">Hubungkan seluruh HP Guru, Laptop Operator, dan HP Kepala Sekolah ke 1 database bersama secara gratis.</p>
+                            <p class="text-xs text-slate-500 mt-0.5">Wajib dihubungkan agar data dari HP Guru, Laptop Operator, dan HP Kepala Sekolah menyatu otomatis.</p>
                         </div>
-                        <span class="px-3 py-1 rounded-full text-xs font-bold self-start ${window.cloudSyncEngine?.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
-                            ${window.cloudSyncEngine?.enabled ? '🟢 Terhubung ke Cloud' : '🟡 Belum Terhubung Cloud'}
+                        <span class="px-3 py-1 rounded-full text-xs font-bold self-start ${window.cloudSyncEngine?.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}">
+                            ${window.cloudSyncEngine?.enabled ? '🟢 Terhubung ke Cloud' : '🔴 Offline (Belum Tersinkron)'}
                         </span>
                     </div>
 
-                    <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1.5">
-                        <p class="font-bold text-slate-800">Cara Mengaktifkan Sinkronisasi Gratis di GitHub Pages:</p>
-                        <ol class="list-decimal list-inside space-y-1">
-                            <li>Buka <strong>console.firebase.google.com</strong> (Gratis), buat proyek baru &rarr; aktifkan <strong>Firestore Database</strong> &amp; <strong>Authentication (Anonymous)</strong>.</li>
-                            <li>Salin objek <code>firebaseConfig</code> dari pengaturan proyek Anda, lalu tempel di kotak bawah ini dan klik <strong>Hubungkan Cloud</strong>.</li>
-                            <li>Atau gunakan tombol <strong>Salin Link Konfigurasi Perangkat</strong> di bawah untuk langsung menyinkronkan HP Guru &amp; Kepala Sekolah dalam 1 klik!</li>
-                        </ol>
-                    </div>
-
-                    <div class="space-y-2">
-                        <label class="block text-xs font-semibold text-slate-700">Konfigurasi Firebase Cloud (JSON)</label>
-                        <textarea id="cloud-firebase-cfg-input" rows="3" placeholder='{"apiKey":"AIzaSy...","authDomain":"...","projectId":"..."}' class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono">${localStorage.getItem('sipintar_custom_firebase_cfg') || ''}</textarea>
-                        <div class="flex flex-wrap gap-2">
-                            <button type="button" onclick="saveAndConnectCloudConfig()" class="px-4 py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold rounded-xl shadow transition flex items-center gap-1.5">
-                                <i data-lucide="refresh-cw" class="w-4 h-4"></i> Hubungkan &amp; Sinkronkan Sekarang
-                            </button>
-                            <button type="button" onclick="copyCloudMagicLink()" class="px-4 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold rounded-xl transition flex items-center gap-1.5">
-                                <i data-lucide="share-2" class="w-4 h-4"></i> Salin Link Sinkronisasi untuk HP Guru
+                    <!-- OPSI 1 (PALING MUDAH): GOOGLE SHEETS / APPS SCRIPT -->
+                    <div class="p-4 rounded-xl bg-teal-50/70 border border-teal-200 space-y-3">
+                        <div class="flex items-center justify-between">
+                            <span class="text-xs font-extrabold text-teal-900 uppercase tracking-wider">Opsi 1 (Termudah & Gratis): Google Sheets Cloud</span>
+                            <button type="button" onclick="copyGasScriptTemplate()" class="px-2.5 py-1 bg-white hover:bg-teal-100 text-teal-800 border border-teal-300 rounded-lg text-[11px] font-bold">
+                                Salin Kode Apps Script
                             </button>
                         </div>
+                        <p class="text-xs text-slate-700 leading-relaxed">
+                            1. Buka <strong>sheets.new</strong> &rarr; klik menu <strong>Ekstensi &rarr; Apps Script</strong>.<br>
+                            2. Klik tombol <strong>Salin Kode Apps Script</strong> di atas, tempelkan ke editor Apps Script, lalu klik <strong>Terapkan (Deploy) &rarr; Deployment Baru &rarr; Aplikasi Web</strong> (Akses: <em>Siapa saja / Anyone</em>).<br>
+                            3. Salin URL Web App (<code>https://script.google.com/macros/s/.../exec</code>) ke kotak di bawah ini:
+                        </p>
+                        <div class="flex flex-col sm:flex-row gap-2">
+                            <input type="url" id="cloud-gas-url-input" value="${localStorage.getItem('sipintar_gas_sync_url') || ''}" placeholder="https://script.google.com/macros/s/.../exec" class="flex-1 rounded-xl border border-teal-300 bg-white px-3 py-2 text-xs font-mono">
+                            <button type="button" onclick="saveAndConnectGasUrl()" class="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold rounded-xl shadow shrink-0">
+                                Hubungkan Google Sheets
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- OPSI 2: FIREBASE FIRESTORE -->
+                    <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                        <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wider">Opsi 2: Konfigurasi Firebase Cloud (JSON)</span>
+                        <textarea id="cloud-firebase-cfg-input" rows="2" placeholder='{"apiKey":"AIzaSy...","authDomain":"...","projectId":"..."}' class="w-full rounded-xl border border-slate-300 bg-white p-2.5 text-xs font-mono">${localStorage.getItem('sipintar_custom_firebase_cfg') || ''}</textarea>
+                        <button type="button" onclick="saveAndConnectCloudConfig()" class="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold rounded-xl shadow transition">
+                            Hubungkan Firebase JSON
+                        </button>
+                    </div>
+
+                    <!-- BAGIKAN LINK OTOMATIS KE HP GURU & KEPSEK -->
+                    <div class="p-4 rounded-xl bg-indigo-50 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                            <p class="font-bold text-indigo-950 text-xs sm:text-sm">Bagikan Koneksi ke HP Guru &amp; Kepala Sekolah (1 Klik)</p>
+                            <p class="text-[11px] text-indigo-800 mt-0.5">Setelah Operator menghubungkan Cloud di atas, salin link ini dan kirim ke grup WA Guru. Begitu dibuka, HP Guru langsung tersinkron otomatis!</p>
+                        </div>
+                        <button type="button" onclick="copyCloudMagicLink()" class="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow transition flex items-center justify-center gap-1.5 shrink-0">
+                            <i data-lucide="share-2" class="w-4 h-4"></i> Salin Link Sinkronisasi WA
+                        </button>
                     </div>
                 </div>
             `;
@@ -3301,8 +3446,9 @@
                 if (!parsed.apiKey || !parsed.projectId) {
                     throw new Error("apiKey atau projectId tidak ditemukan");
                 }
+                localStorage.removeItem('sipintar_gas_sync_url');
                 localStorage.setItem('sipintar_custom_firebase_cfg', JSON.stringify(parsed));
-                showToast("Konfigurasi Cloud disimpan! Menghubungkan perangkat...", "success");
+                showToast("Konfigurasi Firebase disimpan! Menghubungkan perangkat...", "success");
                 if (window.cloudSyncEngine) {
                     window.cloudSyncEngine.init().then(() => renderView());
                 }
@@ -3311,15 +3457,59 @@
             }
         }
 
-        function copyCloudMagicLink() {
-            const cfg = localStorage.getItem('sipintar_custom_firebase_cfg');
-            if (!cfg) {
-                showToast("Hubungkan konfigurasi Cloud terlebih dahulu sebelum membagikan link sinkronisasi.", "warning");
+        function saveAndConnectGasUrl() {
+            const url = document.getElementById('cloud-gas-url-input').value.trim();
+            if (!url || !url.startsWith('https://script.google.com/')) {
+                showToast("Masukkan URL Web App Google Apps Script yang valid (berawalan https://script.google.com/...).", "warning");
                 return;
             }
-            const encoded = btoa(encodeURIComponent(cfg));
+            localStorage.removeItem('sipintar_custom_firebase_cfg');
+            localStorage.setItem('sipintar_gas_sync_url', url);
+            showToast("Google Sheets Cloud terhubung! Menyinkronkan data...", "success");
+            if (window.cloudSyncEngine) {
+                window.cloudSyncEngine.init().then(() => renderView());
+            }
+        }
+
+        function copyGasScriptTemplate() {
+            const code = `function doGet(e) {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+  var data = sheet.getRange("A1").getValue();
+  var ts = sheet.getRange("B1").getValue() || 0;
+  return ContentService.createTextOutput(JSON.stringify({ payloadJson: data, updatedAt: ts }))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+function doPost(e) {
+  var body = JSON.parse(e.postData.contents);
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+  sheet.getRange("A1").setValue(body.payloadJson);
+  sheet.getRange("B1").setValue(body.updatedAt);
+  return ContentService.createTextOutput(JSON.stringify({ ok: true }))
+    .setMimeType(ContentService.MimeType.JSON);
+}`;
+            const ta = document.createElement('textarea');
+            ta.value = code;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+            showToast("Kode Google Apps Script disalin! Tempelkan di Ekstensi > Apps Script.", "success");
+        }
+
+        function copyCloudMagicLink() {
+            const gasUrl = localStorage.getItem('sipintar_gas_sync_url');
+            const fbCfg = localStorage.getItem('sipintar_custom_firebase_cfg');
+            if (!gasUrl && !fbCfg) {
+                showToast("Hubungkan Google Sheets atau Firebase Cloud terlebih dahulu sebelum menyalin link.", "warning");
+                return;
+            }
             const baseUrl = window.location.href.split('#')[0].split('?')[0];
-            const magicUrl = `${baseUrl}?cloud=${encoded}`;
+            let magicUrl = baseUrl;
+            if (gasUrl) {
+                magicUrl = `${baseUrl}?gas=${btoa(encodeURIComponent(gasUrl))}`;
+            } else if (fbCfg) {
+                magicUrl = `${baseUrl}?cloud=${btoa(encodeURIComponent(fbCfg))}`;
+            }
 
             const tempInput = document.createElement('input');
             tempInput.value = magicUrl;
@@ -3327,7 +3517,7 @@
             tempInput.select();
             document.execCommand('copy');
             tempInput.remove();
-            showToast("Link Sinkronisasi berhasil disalin! Bagikan ke WhatsApp Guru & Kepsek.", "success");
+            showToast("Link Sinkronisasi berhasil disalin! Kirim ke WhatsApp Guru & Kepsek.", "success");
         }
 
         // =========================================================================
@@ -3861,15 +4051,24 @@
             // Tangkap otomatis konfigurasi Cloud dari link yang dibagikan Operator ke HP Guru/Kepsek
             try {
                 const params = new URLSearchParams(window.location.search);
+                const gasParam = params.get('gas');
                 const cloudParam = params.get('cloud');
-                if (cloudParam) {
+                if (gasParam) {
+                    const decodedGas = decodeURIComponent(atob(gasParam));
+                    if (decodedGas.startsWith('https://script.google.com/')) {
+                        localStorage.removeItem('sipintar_custom_firebase_cfg');
+                        localStorage.setItem('sipintar_gas_sync_url', decodedGas);
+                        window.history.replaceState({}, document.title, window.location.pathname);
+                        if (window.cloudSyncEngine) window.cloudSyncEngine.init();
+                        showToast("Perangkat otomatis terhubung ke Google Sheets Cloud!", "success");
+                    }
+                } else if (cloudParam) {
                     const decodedCfg = decodeURIComponent(atob(cloudParam));
                     JSON.parse(decodedCfg);
+                    localStorage.removeItem('sipintar_gas_sync_url');
                     localStorage.setItem('sipintar_custom_firebase_cfg', decodedCfg);
                     window.history.replaceState({}, document.title, window.location.pathname);
-                    if (window.cloudSyncEngine) {
-                        window.cloudSyncEngine.init();
-                    }
+                    if (window.cloudSyncEngine) window.cloudSyncEngine.init();
                     showToast("Perangkat otomatis terhubung ke Cloud Sekolah!", "success");
                 }
             } catch (e) {}
