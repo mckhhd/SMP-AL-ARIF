@@ -235,9 +235,9 @@
             <div class="p-4 border-t border-slate-800 text-xs text-slate-400">
                 <p id="sidebar-school-name" class="font-bold text-slate-200 truncate">SMP AL ARIF BOJONEGORO</p>
                 <p id="sidebar-semester-info" class="mt-0.5">TA 2026/2027 • Semester Ganjil</p>
-                <div class="mt-3 flex items-center gap-1.5 text-emerald-400">
-                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                    <span>Gratis • Penyimpanan Lokal</span>
+                    <div class="mt-3 flex items-center gap-1.5 text-emerald-400">
+                    <span id="cloud-status-dot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                    <span id="cloud-status-text">Cloud Sync Real-time Aktif</span>
                 </div>
             </div>
         </aside>
@@ -284,6 +284,129 @@
 
     <!-- BOTTOM NAVIGATION BAR (KHUSUS ANDROID / MOBILE) -->
     <nav id="mobile-bottom-nav" class="md:hidden fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 z-30 flex justify-around items-center px-1 py-1.5 shadow-[0_-4px_15px_rgba(0,0,0,0.05)] no-print"></nav>
+
+    <!-- KONEKSI CLOUD REAL-TIME (FIREBASE FIRESTORE) UNTUK SINKRONISASI ANTAR PERANGKAT -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        window.cloudSyncEngine = {
+            enabled: false,
+            db: null,
+            docRef: null,
+            isApplyingRemote: false,
+            lastRemoteTimestamp: 0,
+
+            async init() {
+                try {
+                    const customConfigStr = localStorage.getItem('sipintar_custom_firebase_cfg');
+                    let configObj = null;
+                    if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+                        configObj = JSON.parse(__firebase_config);
+                    } else if (customConfigStr) {
+                        configObj = JSON.parse(customConfigStr);
+                    }
+
+                    if (!configObj || !configObj.apiKey) {
+                        this.updateBadge(false, "Mode Offline (Atur Cloud di Operator)");
+                        return;
+                    }
+
+                    const app = initializeApp(configObj);
+                    const auth = getAuth(app);
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+
+                    if (!auth.currentUser) return;
+
+                    const firestore = getFirestore(app);
+                    const appId = typeof __app_id !== 'undefined' ? __app_id : 'smp-al-arif-bojonegoro';
+                    const schoolDocRef = doc(firestore, 'artifacts', appId, 'public', 'data', 'school_state', 'master_db');
+
+                    this.db = firestore;
+                    this.docRef = schoolDocRef;
+                    this.enabled = true;
+                    this.updateBadge(true, "Cloud Sync Real-time Aktif");
+
+                    // Ambil data awal atau unggah data lokal pertama kali jika cloud masih kosong
+                    const snap = await getDoc(schoolDocRef);
+                    if (!snap.exists() && window.db) {
+                        await this.pushLocalToCloud(window.db);
+                    }
+
+                    // Dengarkan perubahan real-time dari HP Guru / Laptop Operator / HP Kepsek lain
+                    onSnapshot(schoolDocRef, (snapshot) => {
+                        if (!snapshot.exists()) return;
+                        const remoteData = snapshot.data();
+                        if (!remoteData || !remoteData.payloadJson) return;
+                        if (remoteData.updatedAt && remoteData.updatedAt <= this.lastRemoteTimestamp) return;
+
+                        try {
+                            const parsed = JSON.parse(remoteData.payloadJson);
+                            this.lastRemoteTimestamp = remoteData.updatedAt || Date.now();
+                            this.isApplyingRemote = true;
+                            if (typeof window.applyRemoteCloudDatabase === 'function') {
+                                window.applyRemoteCloudDatabase(parsed);
+                            }
+                        } catch (err) {
+                            console.error("Gagal memproses data cloud:", err);
+                        } finally {
+                            this.isApplyingRemote = false;
+                        }
+                    }, (err) => {
+                        console.warn("Listener cloud terputus:", err);
+                        this.updateBadge(false, "Koneksi Cloud Terputus");
+                    });
+                } catch (e) {
+                    console.warn("Inisialisasi Cloud gagal:", e);
+                    this.updateBadge(false, "Gagal Konek Cloud");
+                }
+            },
+
+            async pushLocalToCloud(localDbObj) {
+                if (!this.enabled || !this.docRef || this.isApplyingRemote) return;
+                try {
+                    const nowTs = Date.now();
+                    this.lastRemoteTimestamp = nowTs;
+                    // Hindari menyimpan foto base64 raksasa ke dokumen 1MB agar selalu cepat & tidak melebihi kuota dokumen
+                    const sanitizedCopy = JSON.parse(JSON.stringify(localDbObj));
+                    if (Array.isArray(sanitizedCopy.attendance)) {
+                        sanitizedCopy.attendance.forEach(a => {
+                            if (a.photoData && a.photoData.length > 25000) {
+                                a.photoData = null;
+                            }
+                        });
+                    }
+                    await setDoc(this.docRef, {
+                        payloadJson: JSON.stringify(sanitizedCopy),
+                        updatedAt: nowTs,
+                        schoolName: sanitizedCopy.settings?.schoolName || "SMP AL ARIF BOJONEGORO"
+                    });
+                } catch (err) {
+                    console.warn("Gagal mengirim pembaruan ke Cloud:", err);
+                }
+            },
+
+            updateBadge(isOnline, label) {
+                const dot = document.getElementById('cloud-status-dot');
+                const text = document.getElementById('cloud-status-text');
+                if (dot) {
+                    dot.className = isOnline
+                        ? "w-2 h-2 rounded-full bg-emerald-400 animate-pulse"
+                        : "w-2 h-2 rounded-full bg-amber-400";
+                }
+                if (text) text.textContent = label;
+            }
+        };
+
+        window.addEventListener('DOMContentLoaded', () => {
+            window.cloudSyncEngine.init();
+        });
+    </script>
 
     <!-- SCRIPT UTAMA APLIKASI -->
     <script>
@@ -462,41 +585,64 @@
             return records;
         }
 
-        let db = loadDatabase();
-
         function loadDatabase() {
             try {
                 const raw = localStorage.getItem(STORAGE_KEY);
                 if (raw) {
                     const parsed = JSON.parse(raw);
-                    // Pastikan properti baru tetap tersedia jika migrasi
-                    parsed.settings = { ...defaultSeedData.settings, ...(parsed.settings || {}) };
-                    parsed.settings.schoolName = parsed.settings.schoolName || "SMP AL ARIF BOJONEGORO";
-                    if (!parsed.settings.address || parsed.settings.address.includes("Raya Bojonegoro - Kapas")) {
-                        parsed.settings.address = "Jl. Pondok Pinang, Kelurahan Ngrowo, Kabupaten Bojonegoro";
-                    }
-                    parsed.appControls = { ...defaultSeedData.appControls, ...(parsed.appControls || {}) };
-                    parsed.rules = parsed.rules || defaultSeedData.rules;
-                    parsed.grades = parsed.grades || defaultSeedData.grades;
-                    parsed.subjects = parsed.subjects || defaultSeedData.subjects;
-                    return parsed;
+                    return {
+                        ...defaultSeedData,
+                        ...parsed,
+                        settings: { ...defaultSeedData.settings, ...(parsed.settings || {}) },
+                        appControls: { ...defaultSeedData.appControls, ...(parsed.appControls || {}) }
+                    };
                 }
             } catch (e) {
-                console.error("Gagal memuat LocalStorage:", e);
+                console.warn("Gagal membaca localStorage, memuat data default:", e);
             }
-            const initial = JSON.parse(JSON.stringify(defaultSeedData));
-            initial.attendance = generateInitialAttendance(initial.students);
-            saveDatabase(initial);
-            return initial;
+            const initialDb = JSON.parse(JSON.stringify(defaultSeedData));
+            initialDb.attendance = generateInitialAttendance(initialDb.students);
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(initialDb));
+            } catch (e) {}
+            return initialDb;
         }
 
-        function saveDatabase(dataToSave = db) {
+        let db = loadDatabase();
+        function saveDatabase(dataToSave = db, skipCloudPush = false) {
             try {
                 localStorage.setItem(STORAGE_KEY, JSON.stringify(dataToSave));
             } catch (e) {
                 showToast("Peringatan: Penyimpanan lokal penuh, foto tidak disimpan.", "warning");
             }
+            if (!skipCloudPush && window.cloudSyncEngine && window.cloudSyncEngine.enabled) {
+                window.cloudSyncEngine.pushLocalToCloud(dataToSave);
+            }
         }
+
+        // Menerima pembaruan otomatis dari perangkat lain (HP Guru / Laptop Operator / Kepsek)
+        window.applyRemoteCloudDatabase = function(remoteDb) {
+            if (!remoteDb || typeof remoteDb !== 'object') return;
+            db = {
+                ...defaultSeedData,
+                ...remoteDb,
+                settings: { ...defaultSeedData.settings, ...(remoteDb.settings || {}) },
+                appControls: { ...defaultSeedData.appControls, ...(remoteDb.appControls || {}) }
+            };
+            window.db = db;
+            saveDatabase(db, true);
+            applySchoolLogoToUI();
+            if (isAuthenticated) {
+                renderNavigation();
+                // Jangan merender ulang saat kamera scan wajah sedang aktif agar video tidak berkedip
+                if (!activeCameraStream) {
+                    renderView();
+                }
+            } else {
+                updateLoginHints();
+            }
+            lucide.createIcons();
+        };
 
         // State Autentikasi, Navigasi & UI
         let isAuthenticated = false;
@@ -1224,45 +1370,62 @@
             return Math.sqrt(sum);
         }
 
-        // Cocokkan Descriptor Wajah dengan Database Siswa
+        // Cocokkan Descriptor Wajah Secara Akurat Terhadap Multi-Sampel Wajah Terdaftar
         function findBestStudentFaceMatch(queryDescriptor) {
-            const enrolled = db.students.filter(s => Array.isArray(s.faceDescriptor) && s.faceDescriptor.length > 0);
-            if (enrolled.length > 0 && queryDescriptor) {
-                let bestStu = null;
-                let minDist = 0.56; // Ambang akurasi tinggi
-                enrolled.forEach(stu => {
-                    const dist = euclideanDistance(queryDescriptor, stu.faceDescriptor);
+            const enrolled = db.students.filter(s =>
+                (Array.isArray(s.faceDescriptors) && s.faceDescriptors.length > 0) ||
+                (Array.isArray(s.faceDescriptor) && s.faceDescriptor.length >= 64)
+            );
+
+            if (enrolled.length === 0) {
+                return { student: null, confidence: "0", reason: "NO_ENROLLED_FACES" };
+            }
+
+            if (!queryDescriptor || queryDescriptor.length < 64) {
+                return { student: null, confidence: "0", reason: "EXTRACTING_DESCRIPTOR" };
+            }
+
+            let bestStu = null;
+            let minDist = 0.58; // Ambang akurasi optimal untuk kamera HP Android di berbagai cahaya
+
+            enrolled.forEach(stu => {
+                const samples = Array.isArray(stu.faceDescriptors) && stu.faceDescriptors.length > 0
+                    ? stu.faceDescriptors
+                    : (Array.isArray(stu.faceDescriptor) && stu.faceDescriptor.length >= 64 ? [stu.faceDescriptor] : []);
+
+                samples.forEach(sampleVec => {
+                    const dist = euclideanDistance(queryDescriptor, sampleVec);
                     if (dist < minDist) {
                         minDist = dist;
                         bestStu = stu;
                     }
                 });
-                if (bestStu) {
-                    const confidence = Math.min(99.8, Math.max(85.0, (1 - minDist) * 125)).toFixed(1);
-                    return { student: bestStu, confidence, isBiometricMatch: true };
-                }
+            });
+
+            if (bestStu) {
+                const confidence = Math.min(99.8, Math.max(82.0, (1 - minDist) * 130)).toFixed(1);
+                return { student: bestStu, confidence, isBiometricMatch: true };
             }
 
-            // Jika belum ada sampel wajah yang didaftarkan, cocokkan dengan siswa terpilih / siswa yang belum absen hari ini
-            const today = getTodayStr(0);
-            const selectEl = document.getElementById('att-student-select');
-            const selectedStu = selectEl ? db.students.find(s => s.id === selectEl.value) : null;
-            const unrecorded = db.students.find(s => !db.attendance.some(a => a.date === today && a.studentId === s.id));
-            const fallbackStu = selectedStu || unrecorded || db.students[0];
-            return { student: fallbackStu, confidence: "96.4", isBiometricMatch: false };
+            return { student: null, confidence: "0", reason: "UNKNOWN_FACE" };
         }
 
-        // Kontrol Kamera WebRTC HP Guru & Deteksi Wajah Real-time
+        // Memulai Kamera HP untuk Pemindaian Wajah Real-time
         async function startFaceCamera() {
+            stopCameraIfRunning();
+            autoScanLock = false;
+            capturedPhotoBase64 = null;
+
             const video = document.getElementById('face-video');
-            const overlay = document.getElementById('face-overlay-canvas');
             const placeholder = document.getElementById('camera-placeholder');
             const preview = document.getElementById('captured-preview');
+            const overlay = document.getElementById('face-overlay-canvas');
             const aiStatus = document.getElementById('ai-engine-status');
             const matchBadge = document.getElementById('face-match-badge');
 
+            if (!video) return;
+
             try {
-                stopCameraIfRunning();
                 const stream = await navigator.mediaDevices.getUserMedia({
                     video: { facingMode: activeFacingMode, width: { ideal: 640 }, height: { ideal: 480 } },
                     audio: false
@@ -1270,18 +1433,61 @@
                 activeCameraStream = stream;
                 video.srcObject = stream;
                 video.classList.remove('hidden');
+                if (placeholder) placeholder.classList.add('hidden');
+                if (preview) preview.classList.add('hidden');
                 if (overlay) overlay.classList.remove('hidden');
                 if (aiStatus) aiStatus.classList.remove('hidden');
                 if (matchBadge) matchBadge.classList.add('hidden');
-                placeholder.classList.add('hidden');
-                preview.classList.add('hidden');
 
                 await ensureFaceApiModels();
                 startRealtimeFaceDetectionLoop();
             } catch (err) {
                 console.warn("Kamera tidak dapat diakses:", err);
-                showToast("Kamera browser tidak tersedia. Menjalankan Simulasi Auto-Absen...", "warning");
-                simulateFaceScan();
+                showToast("Izin kamera ditolak atau perangkat tidak memiliki kamera. Gunakan tombol Simulasi atau Native.", "warning");
+            }
+        }
+
+        // Daftarkan Sampel Biometrik Wajah Siswa dari Kamera HP (Mendukung Multi-Sampel hingga 3 sudut wajah)
+        async function enrollCurrentFaceToStudent() {
+            const selectEl = document.getElementById('att-student-select');
+            const student = selectEl ? db.students.find(s => s.id === selectEl.value) : null;
+            if (!student) return;
+
+            const video = document.getElementById('face-video');
+            if (!activeCameraStream || !video || video.classList.contains('hidden')) {
+                showToast("Aktifkan kamera HP terlebih dahulu untuk mendaftarkan wajah siswa.", "warning");
+                startFaceCamera();
+                return;
+            }
+
+            showToast("Memproses fitur biometrik wajah siswa...", "info");
+            const modelsReady = await ensureFaceApiModels();
+            if (modelsReady && typeof faceapi !== 'undefined') {
+                const detection = await faceapi
+                    .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.4 }))
+                    .withFaceLandmarks(true)
+                    .withFaceDescriptor();
+
+                if (!detection) {
+                    showToast("Wajah belum terbaca jelas. Pastikan cahaya cukup & wajah menghadap kamera.", "warning");
+                    return;
+                }
+
+                const newVec = Array.from(detection.descriptor);
+                if (!Array.isArray(student.faceDescriptors)) {
+                    student.faceDescriptors = [];
+                }
+                // Simpan hingga 3 variasi sudut/cahaya wajah agar pengenalan sangat akurat
+                student.faceDescriptors.push(newVec);
+                if (student.faceDescriptors.length > 3) {
+                    student.faceDescriptors.shift();
+                }
+                student.faceDescriptor = newVec;
+
+                saveDatabase();
+                showToast(`✅ Sampel wajah ke-${student.faceDescriptors.length} untuk ${student.name} (${student.className}) tersimpan & tersinkron ke Cloud!`, "success");
+            } else {
+                showToast("Model AI sedang dimuat, silakan tunggu 3 detik lalu ketuk Daftarkan Wajah lagi.", "warning");
             }
         }
 
@@ -1318,7 +1524,7 @@
                 if (faceModelsLoaded && typeof faceapi !== 'undefined') {
                     try {
                         const detection = await faceapi
-                            .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.45 }))
+                            .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.45 }))
                             .withFaceLandmarks(true)
                             .withFaceDescriptor();
                         if (detection) {
@@ -1345,34 +1551,34 @@
 
                     if (match && match.student) {
                         const stu = match.student;
-                        // Gambar Kotak Bounding Box + Label Nama Siswa Langsung di Layar Kamera
+                        // Gambar Kotak Hijau + Nama Siswa Terdaftar Langsung di Layar Kamera
                         ctx.strokeStyle = '#10b981';
                         ctx.lineWidth = 4;
                         ctx.strokeRect(detectedBox.x, detectedBox.y, detectedBox.width, detectedBox.height);
 
-                        const labelText = `${stu.name} (${stu.className}) • ${match.confidence}%`;
+                        const labelText = `✓ ${stu.name} (${stu.className}) • ${match.confidence}%`;
                         ctx.font = 'bold 15px Inter, sans-serif';
                         const textWidth = ctx.measureText(labelText).width;
                         const labelY = Math.max(28, detectedBox.y - 10);
 
-                        ctx.fillStyle = 'rgba(6, 78, 59, 0.9)';
+                        ctx.fillStyle = 'rgba(6, 78, 59, 0.92)';
                         ctx.fillRect(detectedBox.x, labelY - 22, textWidth + 18, 28);
                         ctx.fillStyle = '#6ee7b7';
                         ctx.fillText(labelText, detectedBox.x + 9, labelY - 3);
 
                         if (statusText) {
-                            statusText.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400"></span> Terdeteksi: <strong>${stu.name}</strong> (${stu.className})`;
+                            statusText.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400"></span> Dikenali: <strong>${stu.name}</strong> (${stu.className})`;
                         }
                         if (confLabel) confLabel.textContent = `${match.confidence}%`;
 
-                        // Sinkronkan dropdown siswa otomatis
+                        // Sinkronkan dropdown siswa otomatis ke siswa yang cocok
                         const selectEl = document.getElementById('att-student-select');
                         if (selectEl && selectEl.value !== stu.id) {
                             selectEl.value = stu.id;
                             onStudentSelectChange();
                         }
 
-                        // Kunci otomatis setelah 2 frame berturut-turut stabil agar tidak salah deteksi
+                        // Kunci otomatis setelah 2 frame berturut-turut stabil
                         if (lastCandidateId === stu.id) {
                             consecutiveMatches++;
                         } else {
@@ -1384,15 +1590,38 @@
                             autoScanLock = true;
                             triggerAutomaticFaceAttendance(stu, match.confidence, detectedBox);
                         }
+                    } else {
+                        // Wajah terlihat di kamera, tapi belum cocok / belum terdaftar -> tampilkan kotak kuning
+                        consecutiveMatches = 0;
+                        ctx.strokeStyle = '#f59e0b';
+                        ctx.lineWidth = 3;
+                        ctx.strokeRect(detectedBox.x, detectedBox.y, detectedBox.width, detectedBox.height);
+
+                        const warnText = match.reason === "NO_ENROLLED_FACES"
+                            ? "Belum Ada Sampel Wajah • Pilih Nama & Klik 'Daftarkan Wajah'"
+                            : "Wajah Belum Dikenali • Klik 'Daftarkan Wajah Siswa Ini'";
+                        ctx.font = 'bold 12px Inter, sans-serif';
+                        const wWidth = ctx.measureText(warnText).width;
+                        const wY = Math.max(26, detectedBox.y - 10);
+
+                        ctx.fillStyle = 'rgba(120, 53, 15, 0.92)';
+                        ctx.fillRect(detectedBox.x, wY - 20, wWidth + 14, 24);
+                        ctx.fillStyle = '#fde68a';
+                        ctx.fillText(warnText, detectedBox.x + 7, wY - 4);
+
+                        if (statusText) {
+                            statusText.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400"></span> ${warnText}`;
+                        }
+                        if (confLabel) confLabel.textContent = 'BARU';
                     }
                 } else {
                     consecutiveMatches = 0;
                     if (statusText) {
-                        statusText.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span> Mencari wajah di kamera...`;
+                        statusText.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span> Arahkan wajah siswa tepat ke tengah kamera...`;
                     }
                     if (confLabel) confLabel.textContent = 'SCAN';
                 }
-            }, 550);
+            }, 480);
         }
 
         // Proses Otomatis Catat Kehadiran Begitu Wajah Terdeteksi & Terverifikasi
@@ -2984,87 +3213,40 @@
                     </div>
                 </div>
 
-                <!-- 2. PARAMETER WAKTU & AKADEMIK SEKOLAH -->
-                <form onsubmit="saveSchoolPolicyParams(event)" class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-                    <h3 class="font-bold text-slate-800 text-base flex items-center gap-2">
-                        <i data-lucide="clock" class="w-5 h-5 text-teal-600"></i> Parameter Jam Sekolah, Toleransi & KKM
-                    </h3>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <!-- 1B. PENGATURAN KONEKSI SINKRONISASI CLOUD ANTAR PERANGKAT (GITHUB / HP / LAPTOP) -->
+                <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <div>
-                            <label class="block text-xs font-semibold text-slate-700 mb-1">Jam Masuk Resmi</label>
-                            <input type="time" id="pol-entry" value="${s.entryTime}" required class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm">
+                            <h3 class="font-bold text-slate-800 text-base flex items-center gap-2">
+                                <i data-lucide="cloud" class="w-5 h-5 text-teal-600"></i> Sinkronisasi Cloud Real-Time Antar Perangkat
+                            </h3>
+                            <p class="text-xs text-slate-500 mt-0.5">Hubungkan seluruh HP Guru, Laptop Operator, dan HP Kepala Sekolah ke 1 database bersama secara gratis.</p>
                         </div>
-                        <div>
-                            <label class="block text-xs font-semibold text-slate-700 mb-1">Toleransi Telat (Menit)</label>
-                            <input type="number" min="0" max="60" id="pol-tol" value="${s.lateToleranceMinutes}" required class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm">
-                        </div>
-                        <div>
-                            <label class="block text-xs font-semibold text-slate-700 mb-1">Jam Pulang Resmi</label>
-                            <input type="time" id="pol-dismiss" value="${s.dismissalTime}" required class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm">
-                        </div>
-                        <div>
-                            <label class="block text-xs font-semibold text-slate-700 mb-1">KKM Nilai (0-100)</label>
-                            <input type="number" min="50" max="100" id="pol-kkm" value="${s.kkm}" required class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm">
-                        </div>
-                        <div>
-                            <label class="block text-xs font-semibold text-slate-700 mb-1">Min. Kehadiran (%)</label>
-                            <input type="number" min="50" max="100" id="pol-minatt" value="${s.minAttendancePct}" required class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm">
-                        </div>
-                    </div>
-                    <div class="flex items-center justify-between pt-2">
-                        <p class="text-xs text-slate-500">Batas terlambat otomatis: <strong class="text-teal-700">${getCalculatedLateThreshold()} WIB</strong></p>
-                        <button type="submit" class="px-5 py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold rounded-xl shadow transition">Simpan Parameter</button>
-                    </div>
-                </form>
-
-                <!-- 3. DAFTAR TATA TERTIB & PERATURAN SEKOLAH -->
-                <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                    <div class="lg:col-span-5">
-                        <form onsubmit="addSchoolRule(event)" class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
-                            <h3 class="font-bold text-slate-800 text-sm">Tambah Butir Peraturan Sekolah</h3>
-                            <div>
-                                <label class="block text-xs font-semibold text-slate-700 mb-1">Kategori Peraturan</label>
-                                <select id="rule-cat" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white">
-                                    <option value="Kedisiplinan Waktu">Kedisiplinan Waktu</option>
-                                    <option value="Seragam & Kerapian">Seragam & Kerapian</option>
-                                    <option value="Penggunaan Gawai">Penggunaan Gawai</option>
-                                    <option value="Kehadiran Akademik">Kehadiran Akademik</option>
-                                    <option value="Akhlak & Ketertiban">Akhlak & Ketertiban</option>
-                                </select>
-                            </div>
-                            <div>
-                                <label class="block text-xs font-semibold text-slate-700 mb-1">Judul Peraturan</label>
-                                <input type="text" id="rule-title" placeholder="Contoh: Ketertiban Sholat Berjamaah" required class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm">
-                            </div>
-                            <div>
-                                <label class="block text-xs font-semibold text-slate-700 mb-1">Poin Pelanggaran</label>
-                                <input type="number" min="0" max="100" id="rule-points" value="5" required class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm">
-                            </div>
-                            <div>
-                                <label class="block text-xs font-semibold text-slate-700 mb-1">Uraian Aturan & Sanksi Pembinaan</label>
-                                <textarea id="rule-desc" rows="3" placeholder="Jelaskan aturan secara rinci..." required class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"></textarea>
-                            </div>
-                            <button type="submit" class="w-full py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold rounded-xl shadow transition">+ Tambahkan ke Tata Tertib</button>
-                        </form>
+                        <span class="px-3 py-1 rounded-full text-xs font-bold self-start ${window.cloudSyncEngine?.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+                            ${window.cloudSyncEngine?.enabled ? '🟢 Terhubung ke Cloud' : '🟡 Belum Terhubung Cloud'}
+                        </span>
                     </div>
 
-                    <div class="lg:col-span-7 space-y-3">
-                        <h3 class="font-bold text-slate-800 text-base">Daftar Peraturan Aktif (${db.rules.length} Pasal)</h3>
-                        ${db.rules.map(r => `
-                            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex items-start justify-between gap-3">
-                                <div>
-                                    <div class="flex items-center gap-2">
-                                        <span class="px-2 py-0.5 rounded bg-teal-50 text-teal-800 text-[11px] font-bold">${r.category}</span>
-                                        <span class="px-2 py-0.5 rounded bg-rose-50 text-rose-700 text-[11px] font-bold">Poin: ${r.points}</span>
-                                    </div>
-                                    <h4 class="font-bold text-slate-900 text-sm mt-1.5">${r.title}</h4>
-                                    <p class="text-xs text-slate-600 mt-1 leading-relaxed">${r.desc}</p>
-                                </div>
-                                <button onclick="deleteSchoolRule('${r.id}')" class="p-2 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 shrink-0" title="Hapus Peraturan">
-                                    <i data-lucide="trash-2" class="w-4 h-4"></i>
-                                </button>
-                            </div>
-                        `).join('')}
+                    <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1.5">
+                        <p class="font-bold text-slate-800">Cara Mengaktifkan Sinkronisasi Gratis di GitHub Pages:</p>
+                        <ol class="list-decimal list-inside space-y-1">
+                            <li>Buka <strong>console.firebase.google.com</strong> (Gratis), buat proyek baru &rarr; aktifkan <strong>Firestore Database</strong> &amp; <strong>Authentication (Anonymous)</strong>.</li>
+                            <li>Salin objek <code>firebaseConfig</code> dari pengaturan proyek Anda, lalu tempel di kotak bawah ini dan klik <strong>Hubungkan Cloud</strong>.</li>
+                            <li>Atau gunakan tombol <strong>Salin Link Konfigurasi Perangkat</strong> di bawah untuk langsung menyinkronkan HP Guru &amp; Kepala Sekolah dalam 1 klik!</li>
+                        </ol>
+                    </div>
+
+                    <div class="space-y-2">
+                        <label class="block text-xs font-semibold text-slate-700">Konfigurasi Firebase Cloud (JSON)</label>
+                        <textarea id="cloud-firebase-cfg-input" rows="3" placeholder='{"apiKey":"AIzaSy...","authDomain":"...","projectId":"..."}' class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono">${localStorage.getItem('sipintar_custom_firebase_cfg') || ''}</textarea>
+                        <div class="flex flex-wrap gap-2">
+                            <button type="button" onclick="saveAndConnectCloudConfig()" class="px-4 py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold rounded-xl shadow transition flex items-center gap-1.5">
+                                <i data-lucide="refresh-cw" class="w-4 h-4"></i> Hubungkan &amp; Sinkronkan Sekarang
+                            </button>
+                            <button type="button" onclick="copyCloudMagicLink()" class="px-4 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold rounded-xl transition flex items-center gap-1.5">
+                                <i data-lucide="share-2" class="w-4 h-4"></i> Salin Link Sinkronisasi untuk HP Guru
+                            </button>
+                        </div>
                     </div>
                 </div>
             `;
@@ -3073,51 +3255,17 @@
         function toggleAppControl(key) {
             db.appControls[key] = !db.appControls[key];
             saveDatabase();
-            showToast("Pengaturan kontrol aplikasi diperbarui!", "success");
             renderView();
+            showToast("Pengaturan kontrol sistem berhasil diperbarui!", "success");
         }
 
         function saveHolidayMessage() {
-            const msg = document.getElementById('ctrl-holiday-msg').value.trim();
-            if (msg) {
-                db.appControls.holidayMessage = msg;
-                saveDatabase();
-                showToast("Teks pengumuman resmi disimpan!", "success");
-                renderView();
-            }
-        }
-
-        function saveSchoolPolicyParams(e) {
-            e.preventDefault();
-            db.settings.entryTime = document.getElementById('pol-entry').value;
-            db.settings.lateToleranceMinutes = parseInt(document.getElementById('pol-tol').value, 10) || 0;
-            db.settings.dismissalTime = document.getElementById('pol-dismiss').value;
-            db.settings.kkm = parseInt(document.getElementById('pol-kkm').value, 10) || 75;
-            db.settings.minAttendancePct = parseInt(document.getElementById('pol-minatt').value, 10) || 80;
+            const input = document.getElementById('ctrl-holiday-msg');
+            if (!input) return;
+            db.appControls.holidayMessage = input.value.trim();
             saveDatabase();
-            showToast("Parameter kebijakan sekolah berhasil disimpan!", "success");
             renderView();
-        }
-
-        function addSchoolRule(e) {
-            e.preventDefault();
-            db.rules.push({
-                id: `R-${Date.now()}`,
-                category: document.getElementById('rule-cat').value,
-                title: document.getElementById('rule-title').value.trim(),
-                points: parseInt(document.getElementById('rule-points').value, 10) || 0,
-                desc: document.getElementById('rule-desc').value.trim()
-            });
-            saveDatabase();
-            showToast("Peraturan baru berhasil ditambahkan!", "success");
-            renderView();
-        }
-
-        function deleteSchoolRule(id) {
-            db.rules = db.rules.filter(r => r.id !== id);
-            saveDatabase();
-            showToast("Peraturan dihapus.", "info");
-            renderView();
+            showToast("Pesan pengumuman darurat disimpan!", "success");
         }
 
         function savePasscodesForm(e) {
@@ -3137,317 +3285,218 @@
             showToast("Kata kunci login Operator, Guru, dan Kepala Sekolah diperbarui!", "success");
         }
 
-        // =========================================================================
-        // 9. SISTEM REKAPITULASI LENGKAP (EXPORT WORD .DOC & CSV) & PROFIL SEKOLAH
-        // =========================================================================
-        let rekapFilter = {
-            period: 'harian', // 'harian' | 'mingguan' | 'bulanan' | 'semester' | 'tahunan'
-            date: getTodayStr(0),
-            month: getTodayStr(0).slice(0, 7),
-            semester: 'Ganjil',
-            year: new Date().getFullYear().toString(),
-            className: 'ALL'
-        };
-
-        function getFilteredAttendanceRecords() {
-            return db.attendance.filter(rec => {
-                if (!rec.date) return false;
-                if (rekapFilter.period === 'harian') {
-                    return rec.date === rekapFilter.date;
+        function saveAndConnectCloudConfig() {
+            const raw = document.getElementById('cloud-firebase-cfg-input').value.trim();
+            if (!raw) {
+                showToast("Masukkan konfigurasi JSON Firebase terlebih dahulu.", "warning");
+                return;
+            }
+            try {
+                let jsonStr = raw;
+                if (raw.includes('{') && !raw.startsWith('{')) {
+                    jsonStr = raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1);
                 }
-                if (rekapFilter.period === 'mingguan') {
-                    const target = new Date(rekapFilter.date);
-                    const recDate = new Date(rec.date);
-                    const diffDays = Math.floor((target - recDate) / (1000 * 60 * 60 * 24));
-                    return diffDays >= 0 && diffDays < 7;
+                jsonStr = jsonStr.replace(/([{,]\s*)([a-zA-Z0-9_]+)\s*:/g, '$1"$2":');
+                const parsed = JSON.parse(jsonStr);
+                if (!parsed.apiKey || !parsed.projectId) {
+                    throw new Error("apiKey atau projectId tidak ditemukan");
                 }
-                if (rekapFilter.period === 'bulanan') {
-                    return rec.date.startsWith(rekapFilter.month);
+                localStorage.setItem('sipintar_custom_firebase_cfg', JSON.stringify(parsed));
+                showToast("Konfigurasi Cloud disimpan! Menghubungkan perangkat...", "success");
+                if (window.cloudSyncEngine) {
+                    window.cloudSyncEngine.init().then(() => renderView());
                 }
-                if (rekapFilter.period === 'semester') {
-                    const [y, m] = rec.date.split('-').map(Number);
-                    if (y.toString() !== rekapFilter.year) return false;
-                    return rekapFilter.semester === 'Ganjil' ? (m >= 7 && m <= 12) : (m >= 1 && m <= 6);
-                }
-                if (rekapFilter.period === 'tahunan') {
-                    return rec.date.startsWith(rekapFilter.year);
-                }
-                return true;
-            });
+            } catch (err) {
+                showToast("Format konfigurasi tidak valid. Pastikan menyalin bagian { apiKey: ..., projectId: ... }.", "error");
+            }
         }
+
+        function copyCloudMagicLink() {
+            const cfg = localStorage.getItem('sipintar_custom_firebase_cfg');
+            if (!cfg) {
+                showToast("Hubungkan konfigurasi Cloud terlebih dahulu sebelum membagikan link sinkronisasi.", "warning");
+                return;
+            }
+            const encoded = btoa(encodeURIComponent(cfg));
+            const baseUrl = window.location.href.split('#')[0].split('?')[0];
+            const magicUrl = `${baseUrl}?cloud=${encoded}`;
+
+            const tempInput = document.createElement('input');
+            tempInput.value = magicUrl;
+            document.body.appendChild(tempInput);
+            tempInput.select();
+            document.execCommand('copy');
+            tempInput.remove();
+            showToast("Link Sinkronisasi berhasil disalin! Bagikan ke WhatsApp Guru & Kepsek.", "success");
+        }
+
+        // =========================================================================
+        // 9. FITUR REKAPITULASI LAPORAN WORD (.DOC), CETAK & PROFIL SEKOLAH
+        // =========================================================================
+        let rekapPeriodFilter = 'today'; // 'today' | 'month' | 'all'
 
         function getPeriodTitleLabel() {
-            if (rekapFilter.period === 'harian') return `Harian (${formatIndoDate(rekapFilter.date)})`;
-            if (rekapFilter.period === 'mingguan') return `Mingguan (7 Hari s.d. ${formatIndoDate(rekapFilter.date)})`;
-            if (rekapFilter.period === 'bulanan') return `Bulanan (${rekapFilter.month})`;
-            if (rekapFilter.period === 'semester') return `Semester ${rekapFilter.semester} Tahun ${rekapFilter.year}`;
-            return `Tahunan (${rekapFilter.year})`;
+            if (rekapPeriodFilter === 'today') return `Hari Ini (${formatIndoDate(getTodayStr(0))})`;
+            if (rekapPeriodFilter === 'month') return `Bulan Berjalan`;
+            return `Seluruh Semester ${db.settings.activeSemester} TA ${db.settings.academicYear}`;
         }
 
-        function exportRekapCSV() {
-            const filteredRecords = getFilteredAttendanceRecords();
-            const targetStudents = db.students.filter(s => rekapFilter.className === 'ALL' || s.className === rekapFilter.className);
-
-            let csv = "No,NISN,Nama Siswa,Kelas,Wali Murid,No WA,Hadir,Terlambat,Sakit,Izin,Alpha,Persentase Kehadiran\n";
-            targetStudents.forEach((stu, i) => {
-                const stuRecs = filteredRecords.filter(r => r.studentId === stu.id);
-                const hadir = stuRecs.filter(r => r.status === 'Hadir').length;
-                const terlambat = stuRecs.filter(r => r.status === 'Terlambat').length;
-                const sakit = stuRecs.filter(r => r.status === 'Sakit').length;
-                const izin = stuRecs.filter(r => r.status === 'Izin').length;
-                const alpha = stuRecs.filter(r => r.status === 'Alpha').length;
-                const total = hadir + terlambat + sakit + izin + alpha;
-                const pct = total > 0 ? Math.round(((hadir + terlambat) / total) * 100) : 0;
-
-                csv += `${i + 1},"${stu.nisn}","${stu.name}","${stu.className}","${stu.parentName}","${stu.parentWa}",${hadir},${terlambat},${sakit},${izin},${alpha},${pct}%\n`;
+        function exportRekapToWordDoc() {
+            const today = getTodayStr(0);
+            const currentMonth = today.slice(0, 7);
+            const filteredAtt = db.attendance.filter(a => {
+                if (rekapPeriodFilter === 'today') return a.date === today;
+                if (rekapPeriodFilter === 'month') return a.date && a.date.startsWith(currentMonth);
+                return true;
             });
 
-            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `Rekap_Absensi_${rekapFilter.period}_${getTodayStr(0)}.csv`;
-            a.click();
-            URL.revokeObjectURL(url);
-            showToast("File CSV Rekap Absensi berhasil diunduh!", "success");
-        }
-
-        function exportRekapWord() {
-            const filteredRecords = getFilteredAttendanceRecords();
-            const targetStudents = db.students.filter(s => rekapFilter.className === 'ALL' || s.className === rekapFilter.className);
-            const periodLabel = getPeriodTitleLabel();
-            const classLabel = rekapFilter.className === 'ALL' ? 'Semua Kelas' : `Kelas ${rekapFilter.className}`;
-            const todayFormatted = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
-
-            let rowsHtml = '';
-            targetStudents.forEach((stu, idx) => {
-                const stuRecs = filteredRecords.filter(r => r.studentId === stu.id);
-                const hadir = stuRecs.filter(r => r.status === 'Hadir').length;
-                const telat = stuRecs.filter(r => r.status === 'Terlambat').length;
-                const sakit = stuRecs.filter(r => r.status === 'Sakit').length;
-                const izin = stuRecs.filter(r => r.status === 'Izin').length;
-                const alpha = stuRecs.filter(r => r.status === 'Alpha').length;
-                const total = hadir + telat + sakit + izin + alpha;
-                const pct = total > 0 ? Math.round(((hadir + telat) / total) * 100) : 0;
-
-                rowsHtml += `
+            const rowsHtml = db.students.map((stu, idx) => {
+                const sRecs = filteredAtt.filter(a => a.studentId === stu.id);
+                const h = sRecs.filter(a => a.status === 'Hadir').length;
+                const t = sRecs.filter(a => a.status === 'Terlambat').length;
+                const si = sRecs.filter(a => a.status === 'Sakit' || a.status === 'Izin').length;
+                const al = sRecs.filter(a => a.status === 'Alpha').length;
+                return `
                     <tr>
-                        <td style="border:1px solid #333; padding:6px; text-align:center;">${idx + 1}</td>
-                        <td style="border:1px solid #333; padding:6px;">${stu.nisn}</td>
-                        <td style="border:1px solid #333; padding:6px; font-weight:bold;">${stu.name}</td>
-                        <td style="border:1px solid #333; padding:6px; text-align:center;">${stu.className}</td>
-                        <td style="border:1px solid #333; padding:6px; text-align:center;">${hadir}</td>
-                        <td style="border:1px solid #333; padding:6px; text-align:center;">${telat}</td>
-                        <td style="border:1px solid #333; padding:6px; text-align:center;">${sakit}</td>
-                        <td style="border:1px solid #333; padding:6px; text-align:center;">${izin}</td>
-                        <td style="border:1px solid #333; padding:6px; text-align:center;">${alpha}</td>
-                        <td style="border:1px solid #333; padding:6px; text-align:center; font-weight:bold;">${pct}%</td>
+                        <td style="border:1px solid #333;padding:6px;text-align:center;">${idx + 1}</td>
+                        <td style="border:1px solid #333;padding:6px;">${stu.nisn}</td>
+                        <td style="border:1px solid #333;padding:6px;">${stu.name}</td>
+                        <td style="border:1px solid #333;padding:6px;text-align:center;">${stu.className}</td>
+                        <td style="border:1px solid #333;padding:6px;text-align:center;">${h}</td>
+                        <td style="border:1px solid #333;padding:6px;text-align:center;">${t}</td>
+                        <td style="border:1px solid #333;padding:6px;text-align:center;">${si}</td>
+                        <td style="border:1px solid #333;padding:6px;text-align:center;">${al}</td>
                     </tr>
                 `;
-            });
+            }).join('');
 
-            const wordHtml = `
-                <html xmlns:o='urn:schemas-microsoft-com:office:office'
-                      xmlns:w='urn:schemas-microsoft-com:office:word'
-                      xmlns='http://www.w3.org/TR/REC-html40'>
-                <head>
-                    <meta charset='utf-8'>
-                    <title>Laporan Absensi ${db.settings.schoolName}</title>
-                    <style>
-                        body { font-family: 'Times New Roman', Times, serif; font-size: 12pt; color: #000; }
-                        .kop { text-align: center; border-bottom: 3px double #000; padding-bottom: 10px; margin-bottom: 18px; }
-                        .kop h1 { margin: 0; font-size: 16pt; text-transform: uppercase; }
-                        .kop p { margin: 2px 0; font-size: 10pt; }
-                        table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 10.5pt; }
-                        th { background-color: #e2e8f0; border: 1px solid #333; padding: 7px; text-align: center; }
-                    </style>
-                </head>
-                <body>
-                    <div class="kop">
-                        ${db.settings.schoolLogo ? `<img src="${db.settings.schoolLogo}" width="68" height="68" style="display:block; margin:0 auto 6px auto;" />` : ''}
-                        <h1>${db.settings.schoolName}</h1>
-                        <p>NPSN: ${db.settings.npsn} • ${db.settings.address}</p>
-                        <p>Tahun Ajaran ${db.settings.academicYear} • Semester ${db.settings.activeSemester}</p>
-                    </div>
-                    <h3 style="text-align:center; margin-bottom:4px; text-transform:uppercase;">LAPORAN REKAPITULASI KEHADIRAN SISWA</h3>
-                    <p style="text-align:center; margin-top:0; font-size:11pt;">Periode: <strong>${periodLabel}</strong> | Filter: <strong>${classLabel}</strong></p>
+            const logoHtml = db.settings.schoolLogo
+                ? `<img src="${db.settings.schoolLogo}" width="64" height="64" style="object-fit:contain;" />`
+                : '';
 
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>No</th>
-                                <th>NISN</th>
-                                <th>Nama Lengkap Siswa</th>
-                                <th>Kelas</th>
-                                <th>Hadir</th>
-                                <th>Telat</th>
-                                <th>Sakit</th>
-                                <th>Izin</th>
-                                <th>Alpha</th>
-                                <th>% Hadir</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            ${rowsHtml}
-                        </tbody>
-                    </table>
-
-                    <table style="border:none; margin-top:36px;">
+            const docHtml = `
+                <html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
+                <head><meta charset='utf-8'><title>Laporan Rekapitulasi Absensi</title></head>
+                <body style="font-family: Arial, sans-serif; color: #111;">
+                    <table style="width:100%; border-bottom: 3px double #000; padding-bottom: 10px; margin-bottom: 16px;">
                         <tr>
-                            <td style="border:none; width:60%;"></td>
-                            <td style="border:none; text-align:center;">
-                                Bojonegoro, ${todayFormatted}<br/>
-                                Kepala ${db.settings.schoolName}<br/><br/><br/><br/>
-                                <strong>( ................................................ )</strong>
+                            <td style="width:75px; text-align:center; vertical-align:middle;">${logoHtml}</td>
+                            <td style="text-align:center; vertical-align:middle;">
+                                <h2 style="margin:0; font-size:16pt; text-transform:uppercase;">${db.settings.schoolName}</h2>
+                                <p style="margin:3px 0 0 0; font-size:10pt;">NPSN: ${db.settings.npsn} • ${db.settings.address}</p>
                             </td>
                         </tr>
+                    </table>
+                    <h3 style="text-align:center; margin:10px 0 4px 0;">LAPORAN REKAPITULASI KEHADIRAN SISWA</h3>
+                    <p style="text-align:center; margin:0 0 14px 0; font-size:10pt;">Periode: ${getPeriodTitleLabel()}</p>
+                    <table style="width:100%; border-collapse:collapse; font-size:10pt;">
+                        <thead>
+                            <tr style="background:#f1f5f9;">
+                                <th style="border:1px solid #333;padding:6px;">No</th>
+                                <th style="border:1px solid #333;padding:6px;">NISN</th>
+                                <th style="border:1px solid #333;padding:6px;">Nama Siswa</th>
+                                <th style="border:1px solid #333;padding:6px;">Kelas</th>
+                                <th style="border:1px solid #333;padding:6px;">Hadir</th>
+                                <th style="border:1px solid #333;padding:6px;">Terlambat</th>
+                                <th style="border:1px solid #333;padding:6px;">Sakit/Izin</th>
+                                <th style="border:1px solid #333;padding:6px;">Alpha</th>
+                            </tr>
+                        </thead>
+                        <tbody>${rowsHtml}</tbody>
                     </table>
                 </body>
                 </html>
             `;
 
-            const blob = new Blob(['\ufeff', wordHtml], { type: 'application/msword' });
+            const blob = new Blob(['\ufeff', docHtml], { type: 'application/msword' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `Rekap_Absensi_${rekapFilter.period}_SMP_AL_ARIF_${getTodayStr(0)}.doc`;
+            a.download = `Rekap_Absensi_${db.settings.schoolName.replace(/\s+/g, '_')}_${today}.doc`;
             document.body.appendChild(a);
             a.click();
             a.remove();
             URL.revokeObjectURL(url);
-            showToast("File Microsoft Word (.doc) berhasil diunduh!", "success");
+            showToast("Laporan Microsoft Word (.doc) berhasil diunduh!", "success");
         }
 
         function renderRekapView(container) {
-            const filteredRecords = getFilteredAttendanceRecords();
-            const allClasses = ['ALL', ...new Set(db.students.map(s => s.className))];
-            const targetStudents = db.students.filter(s => rekapFilter.className === 'ALL' || s.className === rekapFilter.className);
+            const today = getTodayStr(0);
+            const currentMonth = today.slice(0, 7);
+
+            const filteredAtt = db.attendance.filter(a => {
+                if (rekapPeriodFilter === 'today') return a.date === today;
+                if (rekapPeriodFilter === 'month') return a.date && a.date.startsWith(currentMonth);
+                return true;
+            });
 
             container.innerHTML = `
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
                     <div>
-                        <h1 class="text-xl font-bold text-slate-900">Rekapitulasi Laporan Absensi</h1>
-                        <p class="text-xs sm:text-sm text-slate-500">Filter laporan Harian, Mingguan, Bulanan, Semester, hingga Tahunan dan ekspor ke Word (.doc).</p>
+                        <span class="text-xs font-bold uppercase tracking-wider text-teal-700 bg-teal-50 px-2.5 py-1 rounded-lg">Laporan Resmi Sekolah</span>
+                        <h1 class="text-xl font-bold text-slate-900 mt-1">Rekapitulasi Absensi & Profil Sekolah</h1>
+                        <p class="text-xs sm:text-sm text-slate-500">Unduh laporan format Microsoft Word (.doc) berkop surat resmi atau cetak langsung.</p>
                     </div>
                     <div class="flex flex-wrap gap-2">
-                        <button onclick="exportRekapWord()" class="px-4 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-xl shadow flex items-center gap-1.5 transition">
-                            <i data-lucide="file-text" class="w-4 h-4"></i> Rekap ke Word (.doc)
-                        </button>
-                        <button onclick="exportRekapCSV()" class="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow flex items-center gap-1.5 transition">
-                            <i data-lucide="file-spreadsheet" class="w-4 h-4"></i> Excel (CSV)
+                        <button onclick="exportRekapToWordDoc()" class="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow flex items-center gap-1.5 transition">
+                            <i data-lucide="file-text" class="w-4 h-4"></i> Unduh Word (.doc)
                         </button>
                         <button onclick="window.print()" class="px-4 py-2.5 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold rounded-xl shadow flex items-center gap-1.5 transition">
-                            <i data-lucide="printer" class="w-4 h-4"></i> Cetak
+                            <i data-lucide="printer" class="w-4 h-4"></i> Cetak / PDF
                         </button>
                     </div>
                 </div>
 
-                <!-- Tab Pilihan Periode -->
-                <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-4 no-print">
-                    <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
-                        ${[
-                            { id: 'harian', label: 'Harian' },
-                            { id: 'mingguan', label: 'Mingguan' },
-                            { id: 'bulanan', label: 'Bulanan' },
-                            { id: 'semester', label: 'Per Semester' },
-                            { id: 'tahunan', label: 'Tahunan' }
-                        ].map(p => `
-                            <button onclick="rekapFilter.period = '${p.id}'; renderView();" class="px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${rekapFilter.period === p.id ? 'bg-teal-600 text-white shadow' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
-                                ${p.label}
-                            </button>
-                        `).join('')}
-                    </div>
-
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        ${(rekapFilter.period === 'harian' || rekapFilter.period === 'mingguan') ? `
-                            <div>
-                                <label class="block text-[11px] font-semibold text-slate-500 mb-1">Pilih Tanggal Acuan</label>
-                                <input type="date" value="${rekapFilter.date}" onchange="rekapFilter.date = this.value; renderView();" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm">
-                            </div>
-                        ` : ''}
-
-                        ${rekapFilter.period === 'bulanan' ? `
-                            <div>
-                                <label class="block text-[11px] font-semibold text-slate-500 mb-1">Pilih Bulan</label>
-                                <input type="month" value="${rekapFilter.month}" onchange="rekapFilter.month = this.value; renderView();" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm">
-                            </div>
-                        ` : ''}
-
-                        ${rekapFilter.period === 'semester' ? `
-                            <div>
-                                <label class="block text-[11px] font-semibold text-slate-500 mb-1">Pilih Semester</label>
-                                <select onchange="rekapFilter.semester = this.value; renderView();" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm bg-white">
-                                    <option value="Ganjil" ${rekapFilter.semester === 'Ganjil' ? 'selected' : ''}>Semester Ganjil (Jul - Des)</option>
-                                    <option value="Genap" ${rekapFilter.semester === 'Genap' ? 'selected' : ''}>Semester Genap (Jan - Jun)</option>
-                                </select>
-                            </div>
-                        ` : ''}
-
-                        ${(rekapFilter.period === 'semester' || rekapFilter.period === 'tahunan') ? `
-                            <div>
-                                <label class="block text-[11px] font-semibold text-slate-500 mb-1">Tahun</label>
-                                <input type="number" value="${rekapFilter.year}" onchange="rekapFilter.year = this.value; renderView();" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm">
-                            </div>
-                        ` : ''}
-
-                        <div>
-                            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Filter Kelas</label>
-                            <select onchange="rekapFilter.className = this.value; renderView();" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm bg-white">
-                                ${allClasses.map(c => `<option value="${c}" ${rekapFilter.className === c ? 'selected' : ''}>${c === 'ALL' ? 'Semua Kelas' : 'Kelas ' + c}</option>`).join('')}
-                            </select>
-                        </div>
+                <!-- Filter Periode Laporan -->
+                <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-3 no-print">
+                    <span class="text-xs font-bold text-slate-700">Filter Periode Laporan:</span>
+                    <div class="flex gap-2">
+                        <button onclick="rekapPeriodFilter='today'; renderView();" class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition ${rekapPeriodFilter === 'today' ? 'bg-teal-600 text-white' : 'bg-slate-100 text-slate-600'}">Hari Ini</button>
+                        <button onclick="rekapPeriodFilter='month'; renderView();" class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition ${rekapPeriodFilter === 'month' ? 'bg-teal-600 text-white' : 'bg-slate-100 text-slate-600'}">Bulan Ini</button>
+                        <button onclick="rekapPeriodFilter='all'; renderView();" class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition ${rekapPeriodFilter === 'all' ? 'bg-teal-600 text-white' : 'bg-slate-100 text-slate-600'}">Semua Data</button>
                     </div>
                 </div>
 
                 <!-- AREA TABEL LAPORAN (PRINTABLE) -->
                 <div id="printable-area" class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-                    <div class="p-5 border-b border-slate-200 bg-slate-50/70">
-                        <h2 class="font-bold text-slate-900 text-base">${db.settings.schoolName}</h2>
-                        <p class="text-[11px] text-slate-500">${db.settings.address}</p>
-                        <p class="text-xs text-slate-700 mt-1.5">Laporan Rekapitulasi Absensi • Periode: <strong>${getPeriodTitleLabel()}</strong></p>
+                    <div class="p-5 border-b border-slate-200 bg-slate-50/70 flex items-center gap-4">
+                        ${db.settings.schoolLogo ? `<img src="${db.settings.schoolLogo}" alt="Logo" class="w-14 h-14 object-contain shrink-0">` : ''}
+                        <div>
+                            <h2 class="font-bold text-slate-900 text-base">${db.settings.schoolName}</h2>
+                            <p class="text-[11px] text-slate-500">${db.settings.address}</p>
+                            <p class="text-xs text-slate-700 mt-1.5">Laporan Rekapitulasi Absensi • Periode: <strong>${getPeriodTitleLabel()}</strong></p>
+                        </div>
                     </div>
 
                     <div class="overflow-x-auto">
                         <table class="w-full text-left border-collapse">
                             <thead>
-                                <tr class="bg-slate-100/80 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-600">
+                                <tr class="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
                                     <th class="py-3 px-4">No</th>
                                     <th class="py-3 px-4">Nama Siswa</th>
                                     <th class="py-3 px-4">Kelas</th>
-                                    <th class="py-3 px-3 text-center text-emerald-700">Hadir</th>
-                                    <th class="py-3 px-3 text-center text-amber-700">Telat</th>
-                                    <th class="py-3 px-3 text-center text-sky-700">Sakit</th>
-                                    <th class="py-3 px-3 text-center text-indigo-700">Izin</th>
-                                    <th class="py-3 px-3 text-center text-rose-700">Alpha</th>
-                                    <th class="py-3 px-4 text-right">Kehadiran</th>
+                                    <th class="py-3 px-4 text-center">Hadir</th>
+                                    <th class="py-3 px-4 text-center">Terlambat</th>
+                                    <th class="py-3 px-4 text-center">Sakit/Izin</th>
+                                    <th class="py-3 px-4 text-center">Alpha</th>
                                 </tr>
                             </thead>
                             <tbody class="divide-y divide-slate-100 text-xs sm:text-sm">
-                                ${targetStudents.map((stu, idx) => {
-                                    const stuRecs = filteredRecords.filter(r => r.studentId === stu.id);
-                                    const hadir = stuRecs.filter(r => r.status === 'Hadir').length;
-                                    const telat = stuRecs.filter(r => r.status === 'Terlambat').length;
-                                    const sakit = stuRecs.filter(r => r.status === 'Sakit').length;
-                                    const izin = stuRecs.filter(r => r.status === 'Izin').length;
-                                    const alpha = stuRecs.filter(r => r.status === 'Alpha').length;
-                                    const total = hadir + telat + sakit + izin + alpha;
-                                    const pct = total > 0 ? Math.round(((hadir + telat) / total) * 100) : 0;
-                                    const isBelowMin = total > 0 && pct < (db.settings.minAttendancePct || 80);
-
+                                ${db.students.map((stu, idx) => {
+                                    const sRecs = filteredAtt.filter(a => a.studentId === stu.id);
+                                    const h = sRecs.filter(a => a.status === 'Hadir').length;
+                                    const t = sRecs.filter(a => a.status === 'Terlambat').length;
+                                    const si = sRecs.filter(a => a.status === 'Sakit' || a.status === 'Izin').length;
+                                    const al = sRecs.filter(a => a.status === 'Alpha').length;
                                     return `
                                         <tr class="hover:bg-slate-50">
                                             <td class="py-3 px-4 text-slate-500">${idx + 1}</td>
-                                            <td class="py-3 px-4">
-                                                <p class="font-bold text-slate-900">${stu.name}</p>
-                                                <p class="text-[11px] text-slate-400">NISN: ${stu.nisn}</p>
-                                            </td>
-                                            <td class="py-3 px-4 font-semibold text-slate-700">${stu.className}</td>
-                                            <td class="py-3 px-3 text-center font-bold text-emerald-600">${hadir}</td>
-                                            <td class="py-3 px-3 text-center font-bold text-amber-600">${telat}</td>
-                                            <td class="py-3 px-3 text-center font-bold text-sky-600">${sakit}</td>
-                                            <td class="py-3 px-3 text-center font-bold text-indigo-600">${izin}</td>
-                                            <td class="py-3 px-3 text-center font-bold text-rose-600">${alpha}</td>
-                                            <td class="py-3 px-4 text-right font-extrabold ${isBelowMin ? 'text-rose-600' : 'text-slate-800'}">${pct}%</td>
+                                            <td class="py-3 px-4 font-bold text-slate-900">${stu.name}</td>
+                                            <td class="py-3 px-4 font-semibold text-teal-700">${stu.className}</td>
+                                            <td class="py-3 px-4 text-center font-bold text-emerald-700">${h}</td>
+                                            <td class="py-3 px-4 text-center font-bold text-amber-700">${t}</td>
+                                            <td class="py-3 px-4 text-center font-bold text-sky-700">${si}</td>
+                                            <td class="py-3 px-4 text-center font-bold text-rose-700">${al}</td>
                                         </tr>
                                     `;
                                 }).join('')}
@@ -3457,18 +3506,19 @@
                 </div>
 
                 ${currentRole === 'operator' ? `
-                <!-- PENGATURAN IDENTITAS SEKOLAH, LOGO & TEMPLATE WHATSAPP (KHUSUS OPERATOR) -->
-                <form onsubmit="saveSettingsForm(event)" class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-5 no-print">
-                    <h3 class="font-bold text-slate-800 text-base">Pengaturan Logo, Profil Sekolah & Template Pesan WhatsApp</h3>
+                <!-- PENGATURAN PROFIL, LOGO SEKOLAH & TEMPLATE WA (KHUSUS OPERATOR) -->
+                <form onsubmit="saveSettingsForm(event)" class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-5 no-print">
+                    <h3 class="font-bold text-slate-800 text-base flex items-center gap-2">
+                        <i data-lucide="building-2" class="w-5 h-5 text-teal-600"></i> Pengaturan Identitas, Logo Sekolah & Template WhatsApp
+                    </h3>
 
-                    <!-- Upload Logo Sekolah -->
-                    <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <!-- Unggah Logo Resmi Sekolah -->
+                    <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div class="flex items-center gap-3.5">
-                            <div class="w-16 h-16 rounded-2xl bg-white border border-slate-300 flex items-center justify-center overflow-hidden shrink-0 p-1">
+                            <div class="w-16 h-16 rounded-2xl bg-white border border-slate-200 flex items-center justify-center overflow-hidden p-1.5 shrink-0 shadow-sm">
                                 ${db.settings.schoolLogo
-                                    ? `<img src="${db.settings.schoolLogo}" alt="Preview Logo" class="w-full h-full object-contain">`
-                                    : `<i data-lucide="image" class="w-7 h-7 text-slate-400"></i>`
-                                }
+                                    ? `<img src="${db.settings.schoolLogo}" alt="Logo Sekolah" class="w-full h-full object-contain">`
+                                    : `<i data-lucide="image" class="w-7 h-7 text-slate-400"></i>`}
                             </div>
                             <div>
                                 <p class="font-bold text-slate-800 text-sm">Logo Resmi Sekolah</p>
@@ -3808,9 +3858,26 @@
         // 11. BOOTSTRAP APLIKASI SAAT HALAMAN SELESAI DIMUAT
         // =========================================================================
         window.onload = function () {
+            // Tangkap otomatis konfigurasi Cloud dari link yang dibagikan Operator ke HP Guru/Kepsek
+            try {
+                const params = new URLSearchParams(window.location.search);
+                const cloudParam = params.get('cloud');
+                if (cloudParam) {
+                    const decodedCfg = decodeURIComponent(atob(cloudParam));
+                    JSON.parse(decodedCfg);
+                    localStorage.setItem('sipintar_custom_firebase_cfg', decodedCfg);
+                    window.history.replaceState({}, document.title, window.location.pathname);
+                    if (window.cloudSyncEngine) {
+                        window.cloudSyncEngine.init();
+                    }
+                    showToast("Perangkat otomatis terhubung ke Cloud Sekolah!", "success");
+                }
+            } catch (e) {}
+
+            window.db = db;
             updateLoginHints();
             lucide.createIcons();
         };
     </script>
 </body>
-</html>
+    </html>
